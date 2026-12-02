@@ -53,11 +53,17 @@ tab — no Windows PC required.
    It takes ~30–45 minutes on the first run (vcpkg compiles Poppler
    from source), then ~5 minutes on subsequent runs (cached).
 
-5. **Download the binaries** from the run page:
-   - `DocuSearch-Setup-msi` artifact → unzip → double-click the .msi
-   - `DocuSearch-msix` artifact → unzip → `Add-AppxPackage`
+5. **Download the binaries** from the run page (Artifacts section):
    - `DocuSearch-portable` artifact → unzip and run `DocuSearch.exe`
+   - `DocuSearch-Setup-msi` artifact → unzip → double-click the .msi
    - `DocuSearch-bin` artifact → the bare exe + DLLs (debugging)
+
+   ⚠️ **Artifacts are wiped when retention expires** — 30 days for the
+   portable ZIP and the MSI, 7 days for the raw exe folder. Download
+   your copy promptly and keep it locally. If an artifact was wiped,
+   just re-trigger the workflow: any push to `main` does it, or use
+   the **Run workflow** button on the build.yml Actions page (the
+   workflow has `workflow_dispatch`).
 
 6. **(Optional) Publish a Release** with downloadable binaries:
    ```bat
@@ -114,7 +120,7 @@ a Windows VM by the hour:
 | **Azure** | Windows Server 2022 / B2ms | ~$0.10 | $200 credit, 12 months free |
 | **AWS** | t3.medium / Windows Server 2022 | ~$0.064 | 750 hours/month free for 12 months |
 | **GCP** | e2-medium / Windows Server | ~$0.07 | $300 credit, 90 days |
-| **Vultr** | 4 GB / Windows Server 2022 | ~$0.036 | $100 credit |
+| **Vultr** | 4 GB RAM minimum, 8 GB recommended | | |
 
 1. Spin up a Windows Server 2022 VM (4 GB RAM minimum, 8 GB recommended).
 2. RDP into it.
@@ -183,5 +189,4 @@ are still fully indexed (only scanned PDFs and raster images require OCR).
 - Full build walkthrough: **`BUILD.md`** in the source ZIP
 - Quick install guide: **`INSTALL.md`** in the source ZIP
 - Troubleshooting: `BUILD.md` §10
-- The CI workflows are at `.github/workflows/build.yml` and
-  `.github/workflows/release.yml` in the source tree
+- The CI workflow is at `.github/workflows/build.yml` in the source tree
