@@ -1,5 +1,24 @@
 cmake_minimum_required(VERSION 3.21)
 
+# ── Pin the Windows SDK to a frozen servicing level (Windows 11 22H2 SDK) ──
+# CI evidence: runs #357/#358 (2026-12-02, image win22/20261123.376) fail
+# deterministically in Build (Release) while run #356 (2026-09-11, image
+# win22/20260907.297) built the very same b829533 fine. Audited the two
+# image specs: VC tools identical (component 17.14.36510.44, MSVC runtime
+# 14.44.35211), CMake identical (3.22.1/3.31.5/4.1.2), PowerShell patch-only,
+# Qt pinned 6.10.3, ONNX pinned 1.18.1, PDFium v8193 headers+exports audited
+# against every FPDF* token the code uses, vcpkg stack ABI-consistent.
+# The ONLY moved part: the Windows 11 SDK 26100, serviced in place
+# (Windows SDK 10.1.26100.7705 -> 10.1.26100.9457; VS component
+# 17.14.37011.9 -> 17.14.37902.18). SDK headers are included by nearly
+# every translation unit, so a breaking servicing change fails the build
+# deterministically. Pinning WindowsTargetPlatformVersion to 10.0.22621.0
+# (installed on the image in both Sept and Dec, rarely serviced) insulates
+# the build from 26100 drift. Every API the app uses (Windows.Media.Ocr,
+# WinRT Foundation/Globalization/Graphics/Storage, propsys, dbghelp, shell)
+# predates 22621 — verified by source audit 2026-12-02.
+set(CMAKE_SYSTEM_VERSION 10.0.22621.0 CACHE STRING "Windows SDK version" FORCE)
+
 project(DocuSearch
     VERSION 1.7.26
     DESCRIPTION "Offline Intelligent Document Search & OCR System"
@@ -44,7 +63,7 @@ endif()
 # Options to disable the PDF engine entirely. With PDFium OFF, the app
 # still works — just without PDF text extraction (PDFs flag as needsOcr
 # and go through Windows.Media.Ocr instead).
-# OCR is provided by Windows.Media.Ocr (WinRT) — no build-time deps, ships with the OS.
+# OCR is provided by Windows.Media.Ocr (WinRT, ships with the OS).
 option(DOCUSEARCH_ENABLE_PDFIUM   "Link PDFium for PDF rendering + text extraction" ON)
 
 # NOTE: Tesseract is no longer used. The DOCUSEARCH_ENABLE_TESSERACT option
@@ -144,8 +163,8 @@ find_package(ZLIB REQUIRED)
 # OCR Helper — Windows.Media.Ocr (official WinRT OCR API)
 # ============================================================
 # Standalone console exe that uses C++/WinRT to call
-# Windows.Media.Ocr.OcrEngine.RecognizeAsync — the same OCR engine
-# that powers Windows Search, Snipping Tool, and the Photos app.
+# Windows.Media.Ocr.OcrEngine.RecognizeAsync — the same OCR engine that
+# powers Windows Search, the Snipping Tool, and the Photos app.
 #
 # This is the officially-supported, royalty-free OCR API for any
 # Windows app (commercial included — see docs/OCR_LICENSING.md).
@@ -377,6 +396,7 @@ set(APP_HEADERS
     src/ui/SwitchControl.h
     src/ui/FirstLaunchTierDetection.h
     src/ui/SystemHealthDashboard.h
+    src/ui/TitleBarWidget.h
     src/ui/MainWindow.h
 )
 
