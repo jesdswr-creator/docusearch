@@ -521,7 +521,23 @@ if(DOCUSEARCH_HAS_ONNXRUNTIME
                     continue()
                 endif()
                 file(REMOVE_RECURSE "${_ortExtract}")
-                file(ARCHIVE_EXTRACT "${_ortNupkg}" DESTINATION "${_ortExtract}")
+                file(MAKE_DIRECTORY "${_ortExtract}")
+                # NOTE: file(ARCHIVE_EXTRACT <archive> DESTINATION <dir>) — the
+                # positional form valid since CMake 3.18 — is REJECTED by newer
+                # CMake (the signature became keyworded:
+                # file(ARCHIVE_EXTRACT INPUT <archive> ...)), which killed run
+                # #361's configure right after a successful download + hash
+                # check ("file Unrecognized argument"). `cmake -E tar xf`
+                # (libarchive) has been stable since CMake 2.8 on every
+                # version, old and new.
+                execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${_ortNupkg}"
+                                WORKING_DIRECTORY "${_ortExtract}"
+                                RESULT_VARIABLE _ortExtRes)
+                if(NOT _ortExtRes EQUAL 0)
+                    message(WARNING "ONNX Runtime: extraction failed "
+                                    "(cmake -E tar, result=${_ortExtRes})")
+                    continue()
+                endif()
                 file(COPY "${_ortExtract}/build/native/include" DESTINATION "${_ortRoot}")
                 file(COPY
                      "${_ortExtract}/runtimes/win-x64/native/onnxruntime.dll"
