@@ -173,8 +173,8 @@ find_package(ZLIB REQUIRED)
 #   • runtimeobject.lib pulls in /INCLUDE:WINRT_CRT_MAIN which conflicts
 #     with Qt's WIN32 entry point. We link it ONLY in the helper exe
 #     target (a plain console app — no Qt entry point conflict).
-#   • C++/WinRT headers ship with the Windows 10 SDK 17763+. No need
-#     to invoke cppwinrt.exe — the Windows SDK is sufficient.
+#   • C++/WinRT headers ship with the Windows 10 SDK 17763+. No need to
+#     invoke cppwinrt.exe — the Windows SDK is sufficient.
 #   • windowsapp.lib provides the unified delay-load thunks for all
 #     Windows.* APIs and is the recommended way to consume WinRT.
 #
@@ -461,6 +461,98 @@ else()
     message(WARNING "PDFium not found — PDF preview/extraction will be stubbed.")
 endif()
 
+# ── ONNX Runtime auto-fetch (configure-time rescue) ─────────
+# 2026-12-02: Microsoft deleted the v1.18.1 tag (and every other release
+# tag) from github.com/microsoft/onnxruntime — ALL /releases/download/
+# URLs return 404 (probed v1.18.1..v1.24.0; even the tag PAGE is 404).
+# The CI workflow's "Download ONNX Runtime" step therefore fails and its
+# continue-on-error swallows the failure, so configure receives
+# -DONNXRUNTIME_ROOT="" (empty). An empty -D still DEFINES the variable,
+# which used to silently take the "root" wiring branch below with a bogus
+# include dir and die ~17 min into Build with:
+#   error C1083: Cannot open include file: 'onnxruntime_cxx_api.h'
+#   (BgeEmbeddingEngine.cpp — runs #357/#358/#360)
+#
+# Rescue: when semantic search is requested but no CMake target and no
+# usable ONNXRUNTIME_ROOT exist, fetch the official NuGet package
+# Microsoft.ML.OnnxRuntime (same MIT bits as the deleted zip: headers in
+# build/native/include, DLL + import lib in runtimes/win-x64/native) at
+# CONFIGURE time, normalize it into <build>/onnxruntime/include + /lib and
+# continue. The POST_BUILD copy below then drops onnxruntime.dll into
+# build/bin/Release, which also satisfies the workflow's portable-ZIP and
+# MSI harvest verification steps. The package is hash-pinned (verified
+# byte-identical on both api.nuget.org v3-flatcontainer and www.nuget.org
+# v2 endpoints) and both endpoints are tried for redundancy.
+if(DOCUSEARCH_HAS_ONNXRUNTIME
+   AND NOT TARGET onnxruntime::onnxruntime
+   AND NOT TARGET onnxruntime)
+    if(NOT DEFINED ONNXRUNTIME_ROOT
+       OR "${ONNXRUNTIME_ROOT}" STREQUAL ""
+       OR NOT EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
+        set(_ortVersion "1.18.1")
+        set(_ortRoot    "${CMAKE_BINARY_DIR}/onnxruntime")
+        set(_ortStamp   "${_ortRoot}/include/onnxruntime_cxx_api.h")
+        set(_ortDir     "${CMAKE_BINARY_DIR}/_ort")
+        set(_ortNupkg   "${_ortDir}/Microsoft.ML.OnnxRuntime.${_ortVersion}.zip")
+        set(_ortExtract "${_ortDir}/extract")
+        if(NOT EXISTS "${_ortStamp}")
+            set(_ortHash "e1fdeb5359407c948569905b4eb76af50b8bdb38b2bd3f2ad6516fe4a7186d6a")
+            set(_ortUrls
+                "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/${_ortVersion}"
+                "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${_ortVersion}/microsoft.ml.onnxruntime.${_ortVersion}.nupkg")
+            set(_ortOk FALSE)
+            foreach(_ortUrl IN LISTS _ortUrls)
+                message(STATUS "ONNX Runtime: auto-fetching ${_ortVersion} from NuGet "
+                               "(GitHub release tags deleted; trying ${_ortUrl})")
+                file(REMOVE "${_ortNupkg}")
+                file(DOWNLOAD "${_ortUrl}" "${_ortNupkg}"
+                     EXPECTED_HASH SHA256=${_ortHash}
+                     TIMEOUT 900
+                     STATUS _ortDlStatus)
+                list(GET _ortDlStatus 0 _ortDlCode)
+                if(NOT _ortDlCode EQUAL 0)
+                    message(WARNING "ONNX Runtime: download failed from ${_ortUrl} — ${_ortDlStatus}")
+                    continue()
+                endif()
+                file(SIZE "${_ortNupkg}" _ortDlSize)
+                if(_ortDlSize LESS 90000000)
+                    message(WARNING "ONNX Runtime: downloaded file suspiciously small "
+                                    "(${_ortDlSize} bytes) from ${_ortUrl}")
+                    continue()
+                endif()
+                file(REMOVE_RECURSE "${_ortExtract}")
+                file(ARCHIVE_EXTRACT "${_ortNupkg}" DESTINATION "${_ortExtract}")
+                file(COPY "${_ortExtract}/build/native/include" DESTINATION "${_ortRoot}")
+                file(COPY
+                     "${_ortExtract}/runtimes/win-x64/native/onnxruntime.dll"
+                     "${_ortExtract}/runtimes/win-x64/native/onnxruntime.lib"
+                     DESTINATION "${_ortRoot}/lib")
+                if(EXISTS "${_ortStamp}"
+                   AND EXISTS "${_ortRoot}/lib/onnxruntime.dll"
+                   AND EXISTS "${_ortRoot}/lib/onnxruntime.lib")
+                    set(_ortOk TRUE)
+                    break()
+                endif()
+                message(WARNING "ONNX Runtime: extracted layout unexpected from ${_ortUrl}")
+            endforeach()
+            file(REMOVE_RECURSE "${_ortDir}")
+            if(NOT _ortOk)
+                message(FATAL_ERROR
+                    "DOCUSEARCH_HAS_ONNXRUNTIME is ON but ONNX Runtime could not be obtained. "
+                    "Microsoft deleted the GitHub release tags (all onnxruntime-win-x64 zips "
+                    "return 404) and the NuGet fallback (Microsoft.ML.OnnxRuntime "
+                    "${_ortVersion}) failed too. Provide pre-built ONNX Runtime yourself — "
+                    "include/onnxruntime_cxx_api.h + lib/onnxruntime.lib + lib/onnxruntime.dll "
+                    "— then pass -DONNXRUNTIME_ROOT=<path>.")
+            endif()
+            message(STATUS "ONNX Runtime: NuGet package normalized at ${_ortRoot} (semantic search ready)")
+        endif()
+        # Shadow the (possibly empty) cache variable with the auto-fetched
+        # root so the wiring block below uses it for this configure pass.
+        set(ONNXRUNTIME_ROOT "${_ortRoot}")
+    endif()
+endif()
+
 # ── ONNX Runtime (optional, for BGE semantic search) ────────
 if(DOCUSEARCH_HAS_ONNXRUNTIME)
     if(TARGET onnxruntime::onnxruntime)
@@ -471,12 +563,23 @@ if(DOCUSEARCH_HAS_ONNXRUNTIME)
         target_link_libraries(DocuSearch PRIVATE onnxruntime)
         target_compile_definitions(DocuSearch PRIVATE DOCUSEARCH_HAS_ONNXRUNTIME=1)
         message(STATUS "ONNX Runtime: enabled via onnxruntime target (semantic search available)")
-    elseif(DEFINED ONNXRUNTIME_ROOT)
+    elseif(DEFINED ONNXRUNTIME_ROOT AND NOT "${ONNXRUNTIME_ROOT}" STREQUAL "")
         # Fallback: use pre-built ONNX Runtime binaries at ONNXRUNTIME_ROOT.
-        # This is the typical layout from Microsoft's GitHub releases:
+        # This is the typical layout from Microsoft's GitHub releases (and,
+        # since 2026-12-02, the layout the auto-fetch block above normalizes
+        # from the official NuGet package):
         #   <root>/include/  — headers
-        #   <root>/lib/      — onnxruntime.lib + onnxruntime.dll (both!)
+        #   <root>/lib/      — onnxruntime.lib (import) + onnxruntime.dll
         # Some older releases put the DLL in <root>/bin/ — check both.
+        # Fail at configure time (seconds) instead of at compile time
+        # (~17 min) if the root does not actually contain the headers.
+        if(NOT EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
+            message(FATAL_ERROR
+                "ONNXRUNTIME_ROOT=${ONNXRUNTIME_ROOT} does not contain "
+                "include/onnxruntime_cxx_api.h. Refusing to define "
+                "DOCUSEARCH_HAS_ONNXRUNTIME=1 without headers — that is exactly what "
+                "produced error C1083 ~17 minutes into runs #357/#358/#360.")
+        endif()
         target_include_directories(DocuSearch PRIVATE "${ONNXRUNTIME_ROOT}/include")
         target_link_libraries(DocuSearch PRIVATE
             "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib")
@@ -502,9 +605,15 @@ if(DOCUSEARCH_HAS_ONNXRUNTIME)
             target_compile_definitions(DocuSearch PRIVATE DOCUSEARCH_HAS_ONNXRUNTIME=1)
         endif()
     else()
-        message(WARNING "DOCUSEARCH_HAS_ONNXRUNTIME is ON but onnxruntime target not found "
-                        "and ONNXRUNTIME_ROOT is not set. Disabling ONNX Runtime.")
-        set(DOCUSEARCH_HAS_ONNXRUNTIME OFF)
+        message(FATAL_ERROR
+            "DOCUSEARCH_HAS_ONNXRUNTIME is ON but no onnxruntime CMake target was found "
+            "and ONNXRUNTIME_ROOT is unset or empty (the auto-fetch block did not run or "
+            "did not complete). Provide pre-built ONNX Runtime "
+            "(include/onnxruntime_cxx_api.h + lib/onnxruntime.lib + lib/onnxruntime.dll) "
+            "and pass -DONNXRUNTIME_ROOT=<path>, or install onnxruntime via vcpkg manifest "
+            "mode. Configure fails here (seconds) instead of compiling "
+            "DOCUSEARCH_HAS_ONNXRUNTIME=1 without headers and dying with error C1083 "
+            "~17 min later (runs #357/#358/#360).")
     endif()
 else()
     message(STATUS "ONNX Runtime: disabled (semantic search unavailable; "
