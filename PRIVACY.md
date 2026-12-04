@@ -38,13 +38,20 @@ app removes its data directory.
 * **No third-party data sharing.** There are no third-party SDKs,
   advertising frameworks, or trackers in the application.
 
-## File-system permission (Microsoft Store package)
+## File-system access (Microsoft Store package)
 
-The packaged (MSIX/Store) version of DocuSearch requests the
-**broadFileSystemAccess** capability so it can index folders across your
-drives. Windows asks for your consent, and you can revoke it at any time
-under **Settings → Privacy & security → File system**. The permission is
-used solely for indexing and previewing the folders you configure.
+The packaged (MSIX/Store) version of DocuSearch is a **full-trust
+desktop application** (`runFullTrust` — the standard Desktop Bridge
+model used by classic Win32 apps in the Store). It reads exactly the
+folders **you** choose to index, with your normal user rights — the
+same file access the portable and MSI versions have.
+
+It requests no restricted file-system capability (the previous
+`broadFileSystemAccess` declaration was removed in v1.7.26 — a
+full-trust process already has the user's normal file rights, so the
+capability was redundant). Indexing is limited to the folders you
+configure in the app, and the index stays in `%APPDATA%\DocuSearch` on
+your PC.
 
 ## Crash dumps
 
