@@ -1,37 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   ============================================================
-  AppxManifest.xml — MSIX package for Windows 11 sideloading
+  AppxManifest.xml — MSIX package for DocuSearch
   ============================================================
 
   This manifest turns DocuSearch into a packaged MSIX app that can
   be installed via PowerShell:
 
-      Add-AppxPackage DocuSearch-x64.msix
+      Add-AppxPackage DocuSearch-<version>-x64.msix
 
   Benefits over the bare .exe:
     * Clean uninstall (Windows removes all app data)
     * App is listed in Settings → Apps with proper icon + publisher
-    * Sandboxed file system access (broader via the manifest's
-      capabilities below — needed for indexing D:\)
-    * Modern Windows 11 visual identity (icon, splash, tile)
-    * Ready for Microsoft Store submission (just sign + upload)
+    * Modern Windows 10/11 visual identity (icon, splash, tile)
+    * Ready for Microsoft Store submission
 
-  Packaging flow:
+  Packaging flows (both stamp Identity Version from CMakeLists.txt):
 
-      # 1. Build the exe + run windeployqt (build-release.ps1 does this)
-      # 2. Lay out files in a staging folder matching the AppxManifest
-      #    structure (DocuSearch.exe + Qt DLLs + assets + this manifest)
-      # 3. Generate the .msix with MakeAppx:
-      makeappx pack /d staging\ /p DocuSearch-x64.msix
-      # 4. Sign it with a self-signed cert (or a real code-signing cert):
-      signtool sign /fd SHA256 /a /f MyCert.pfx /p MyPassword DocuSearch-x64.msix
+    # A. From a local release build (configure + build + windeployqt):
+    .\scripts\build-release.ps1 -MakeMsix
 
-  The build-release.ps1 script automates all four steps.
+    # B. From the CI portable ZIP artifact — no source build needed:
+    .\scripts\make-msix.ps1 -PortableZip dist\DocuSearch-1.7.26-portable.zip
 
-  Capabilities (broadFileSystemAccess) is required so the indexer can
-  walk D:\, E:\, etc. The user is prompted by Windows to grant this on
-  first launch — Settings → Privacy → File system → DocuSearch.
+  Full Microsoft Store submission walkthrough (name reservation,
+  Partner Center identity values, listing assets, review notes):
+  see docs/MS_STORE_SUBMISSION.md.
+
+  Capabilities: runFullTrust is required — DocuSearch is a full Win32
+  Qt 6 desktop app that runs OUTSIDE the MSIX app container, so it
+  already has the user's normal file-system rights (it can index
+  D:\, E:\, etc. with no extra capability). broadFileSystemAccess was
+  removed in v1.7.26: it is a UWP-only RESTRICTED capability that adds
+  Store review friction (and a Settings consent prompt) without giving
+  a full-trust process anything it did not already have.
   ============================================================
 -->
 <Package
@@ -50,12 +52,15 @@
        ============================================================ -->
   <!-- STORE SUBMISSION: replace Name and Publisher below with the EXACT
        values Partner Center assigns when you reserve the app name
-       (Product management -> Product identity). The placeholder values
-       here only work for local self-signed sideloading. -->
+       (Partner Center → App management → Product identity). The
+       placeholder values here only work for local self-signed
+       sideloading. scripts/make-msix.ps1 -IdentityName / -PublisherName
+       rewrite them for you; the self-signed cert's CN must match the
+       Publisher value exactly. -->
   <Identity
       Name="DocuSearch.DocuSearch"
       Publisher="CN=DocuSearch, O=DocuSearch, C=US"
-      Version="1.7.22.0"
+      Version="1.7.26.0"
       ProcessorArchitecture="x64" />
 
   <!-- ============================================================
@@ -64,7 +69,7 @@
   <Properties>
     <DisplayName>DocuSearch</DisplayName>
     <PublisherDisplayName>DocuSearch</PublisherDisplayName>
-    <Description>Offline Intelligent Document Search &amp; OCR System for Windows 11</Description>
+    <Description>Offline Intelligent Document Search &amp; OCR System for Windows 10 and Windows 11</Description>
     <Logo>assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -76,7 +81,8 @@
   </Resources>
 
   <!-- ============================================================
-       Dependencies — Windows 10 1809+ (for desktop bridge / MSIX)
+       Dependencies — Windows 10 1809+ (for desktop bridge / MSIX;
+       Windows.Media.Ocr requires 1809+)
        ============================================================ -->
   <Dependencies>
     <TargetDeviceFamily
@@ -88,15 +94,14 @@
   <!-- ============================================================
        Capabilities
        ============================================================ -->
-  <!-- broadFileSystemAccess: REQUIRED for indexing D:\ / E:\ / F:\
-       The user grants this in Settings → Privacy → File system. -->
-  <!-- broadFileSystemAccess and runFullTrust are RESTRICTED capabilities:
-       the Partner Center submission must justify them (indexing documents
-       across whole drives, Win32 desktop app). documentsLibrary was
-       removed in v1.7.11 - it is redundant next to broadFileSystemAccess
-       and only added reviewer scrutiny. -->
+  <!-- runFullTrust is RESTRICTED: the Partner Center submission must
+       justify it (full Win32 desktop app). Review-notes wording that
+       has been accepted for this class of app is in
+       docs/MS_STORE_SUBMISSION.md. documentsLibrary was removed in
+       v1.7.11 - it is redundant for a full-trust app and only adds
+       reviewer scrutiny. broadFileSystemAccess was removed in v1.7.26
+       - a full-trust process already has the user's file rights. -->
   <Capabilities>
-    <rescap:Capability Name="broadFileSystemAccess" />
     <rescap:Capability Name="runFullTrust" />
   </Capabilities>
 
