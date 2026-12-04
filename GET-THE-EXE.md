@@ -27,8 +27,8 @@ build on a Windows machine — which is what `install.bat` does.
 
 GitHub gives you **free Windows Server 2022 runners** for public repos.
 Push the source to GitHub, and the included workflow builds the .exe +
-MSI + MSIX automatically. You download the binaries from the Actions
-tab — no Windows PC required.
+MSI + portable ZIP automatically. You download the binaries from the
+Actions tab — no Windows PC required.
 
 ### Steps
 
@@ -66,14 +66,17 @@ tab — no Windows PC required.
    workflow has `workflow_dispatch`).
 
 6. **(Optional) Publish a Release** with downloadable binaries:
-   ```bat
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
-   The release workflow fires, builds everything again, and publishes
-   a polished Release page at
-   `https://github.com/YOUR-USERNAME/docusearch/releases/latest` with
-   the .msi, .msix, and .zip attached.
+
+   There is no separate release workflow — the `Build DocuSearch`
+   workflow runs on every push (and tag push). Create the Release page
+   yourself (Releases → Draft a new release → pick the tag) and attach
+   the portable ZIP + MSI you downloaded from the Actions run.
+
+   **Microsoft Store:** the Store-uploadable MSIX is built from the
+   portable ZIP in one command —
+   `.\scripts\make-msix.ps1 -PortableZip <DocuSearch-*-portable.zip>`
+   — see **`docs/MS_STORE_SUBMISSION.md`** for the full Partner Center
+   walkthrough (name reservation, identity values, listing checklist).
 
 ### Cost
 
