@@ -1,8 +1,10 @@
 # DocuSearch — Microsoft Store Submission Guide
 
 This document is the complete, current playbook for selling DocuSearch
-on the Microsoft Store: the final readiness check, the name-availability
-verdict, and the exact commands that produce the uploadable MSIX.
+on the Microsoft Store: the final readiness check, the qualification
+verdict against Microsoft's official submission guide, the name
+reservation record, and the exact commands that produce the
+uploadable MSIX.
 
 ---
 
@@ -19,8 +21,31 @@ verdict, and the exact commands that produce the uploadable MSIX.
 | Privacy policy | PASS | `PRIVACY.md` — offline app, no collection, no network; host the URL before listing (§6) |
 | Third-party licenses | PASS | All components are commercial-redistribution-safe (§7); `THIRD-PARTY-NOTICES.md` ships in every package |
 | Code signing | SEE §5 | Store submission: unsigned MSIX is correct (Store re-signs). Sideload: `-Sign` creates a matching self-signed cert |
-| Partner Center identity | TODO (you) | Only you can register the account and reserve the name — the manifest placeholders must then be replaced (§3/§4) |
-| Listing assets | TODO (you) | Screenshots, store description, age rating, pricing (§6) |
+| Partner Center identity | PART DONE | Account registered and name reserved (`Docu-Search`, 2026-12-16). Remaining: copy the three Product identity values and use them in §4 |
+| Listing assets | TODO (you) | Screenshots, age rating, pricing, contact details (§6); description draft ready below |
+
+### 1.1 Qualification vs. Microsoft's official submission guide
+
+Mapped against
+`learn.microsoft.com → Windows apps → Publish → Publish your app as an MSIX →
+"Create app submission"` (checked 2026-12-16):
+
+| Guide requirement | Status |
+|---|---|
+| Prereq: active Partner Center developer account | DONE — the name reservation below proves the account exists |
+| Prereq: app created by reserving a name | DONE — reserved as **`Docu-Search`** (2026-12-16); manifest DisplayName aligned to match |
+| Pricing and availability: markets, audience, discoverability, schedule, base price | YOU — the first four have safe defaults; **base price must be set** (consider a 30-day free trial) |
+| Properties: category | YOU — set Productivity |
+| Properties: privacy policy URL | READY — paste `https://github.com/jesdswr-creator/docusearch/blob/main/PRIVACY.md` (the app transmits nothing, but supply the URL anyway) |
+| Properties: contact details (required for business/company accounts) | YOU — your support email |
+| Age ratings: all questions required | YOU — all-"no" answers give the lowest tier (guidance in §6) |
+| Packages: at least one package | READY — `make-msix.ps1` produces the unsigned Store MSIX (§4); needs your three identity values first |
+| Store listings: description + at least 1 screenshot (4+ recommended) | READY + YOU — paste-ready description in §6; screenshots you capture (1366×768 minimum) |
+| Submission options: restricted capabilities justification | READY — `runFullTrust` is a restricted capability, so this section WILL appear; paste-ready justification in §6 |
+
+**Verdict: the app qualifies.** Every field that can be prepared in the
+repository is prepared; the remaining items are inputs only you can
+provide from Partner Center and your own machine.
 
 ---
 
@@ -47,6 +72,14 @@ Two caveats worth knowing (neither blocks a Store listing):
   `<YourCompany>`" in the listing subtitle); the package identity does
   not need to change.
 
+**UPDATE 2026-12-16:** the name was reserved in Partner Center as
+**`Docu-Search`** (hyphen variant). That reservation is now the
+authoritative listing title. The MSIX manifest DisplayName was aligned
+to `Docu-Search` in the same update, so the Start-menu entry matches
+the Store listing. Package identity (Name/Publisher) is unaffected —
+those are the Microsoft-assigned values from Product identity (§3),
+not derived from the display name.
+
 ---
 
 ## 3. One-time Partner Center setup (requires your account)
@@ -60,8 +93,7 @@ Microsoft requires a human-registered, verified developer account.
    need verification). A Microsoft Account + a Partner Center account
    are the same thing here.
 2. **Reserve the app name**: Partner Center → Apps and Games → New
-   product → reserve **`DocuSearch`**. Do this now — reservation is
-   what actually takes the name off the market.
+   product → reserve **`Docu-Search`** — **DONE 2026-12-16.**
 3. Open Partner Center → your reserved app → **App management →
    Product identity**. You will see three values that Microsoft
    assigns:
@@ -114,28 +146,53 @@ wants. (Alternative source-build flow:
 Add-AppxPackage -Path .\dist\DocuSearch-1.7.26-x64.msix
 ```
 
-Then verify: Start-menu entry with icon, search + index a folder on
-`D:\` (full-trust file access, no consent prompt), PDF preview, OCR on
-a scanned image, semantic toggle (BGE model bundled), clean uninstall
-under Settings → Apps. If all pass, the same MSIX (unsigned rebuild)
-goes to the Store.
+Then verify: Start-menu entry named **Docu-Search** with icon, search +
+index a folder on `D:\` (full-trust file access, no consent prompt),
+PDF preview, OCR on a scanned image, semantic toggle (BGE model
+bundled), clean uninstall under Settings → Apps. If all pass, the same
+MSIX (unsigned rebuild) goes to the Store.
 
 ## 6. Listing checklist (Partner Center submission form)
 
-- **Privacy policy URL** (mandatory): host `PRIVACY.md` — the GitHub
-  blob URL (`https://github.com/jesdswr-creator/docusearch/blob/main/PRIVACY.md`)
-  is acceptable; a own-domain page looks better for a paid product.
-- **Screenshots**: 1-10 images, minimum 1366x768 — capture the main
-  window mid-search, the preview pane, settings, duplicates view.
-- **Description**: lead with offline + semantic AI search + OCR; state
-  Windows 10 1809+ / Windows 11 x64 support.
-- **Age rating**: questionnaire — no violence/ads/user-generated
-  content → lowest tier.
-- **Pricing**: base price + optional 30-day free trial (free trial is
-  the standard pattern for paid utilities in the Store).
+Fields marked per the official "Create app submission" guide:
+
+- **Store listing title**: exactly `Docu-Search` — the reserved name
+  appears automatically as the listing title; no need to retype it.
+- **Privacy policy URL**: host `PRIVACY.md` — the GitHub blob URL
+  (`https://github.com/jesdswr-creator/docusearch/blob/main/PRIVACY.md`)
+  is acceptable; an own-domain page looks better for a paid product.
+- **Screenshots**: 1-10 images, minimum 1366x768 (4+ recommended by
+  the guide) — capture the main window mid-search, the preview pane,
+  settings, duplicates view.
+- **Description** (paste-ready draft):
+
+  > Docu-Search — find anything inside your documents, fully offline.
+  >
+  > Docu-Search is a desktop document search engine for Windows 10 and
+  > Windows 11. It indexes your PDF, Word, Excel, PowerPoint and text
+  > files on your own machine — nothing ever leaves your PC.
+  >
+  > • Full-text search across every indexed folder, with instant
+  >   results and in-app previews
+  > • Semantic AI search powered by a bundled local embedding model
+  >   (BGE) — find documents by meaning, not just keywords
+  > • Built-in OCR makes scanned PDFs and images searchable
+  > • PDF preview powered by PDFium, duplicate detection, flexible
+  >   index management
+  > • 100% offline: no account, no telemetry, no network access
+  >
+  > Works on Windows 10 (1809+) and Windows 11, x64.
+
+- **Age rating**: questionnaire (every question required) — no
+  violence/ads/user-generated content → lowest tier ("Everyone").
+- **Pricing and availability**: markets, audience, discoverability and
+  schedule all have safe defaults — the only field you must actively
+  set is **base price**. The 30-day free trial is the standard pattern
+  for paid utilities in the Store.
 - **Category**: Productivity.
-- **Notes for certification** (paste-ready — this answers the
-  restricted-capability review question):
+- **Notes for certification** (paste into both "Notes for
+  certification" AND Submission options → restricted capabilities —
+  this answers the restricted-capability review question):
 
   > DocuSearch is a desktop document-search utility built on Qt 6. It
   > declares `runFullTrust` because it is a full Win32 application:
