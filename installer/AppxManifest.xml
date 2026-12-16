@@ -15,6 +15,12 @@
     * Modern Windows 10/11 visual identity (icon, splash, tile)
     * Ready for Microsoft Store submission
 
+  Store listing title is the reserved name "Docu-Search" (reserved
+  in Partner Center 2026-12-16). The DisplayName values below match
+  it exactly, so the Start-menu entry equals the Store listing.
+  Package identity (Identity Name/Publisher) is still stamped from
+  the Microsoft-assigned values — see make-msix.ps1.
+
   Packaging flows (both stamp Identity Version from CMakeLists.txt):
 
     # A. From a local release build (configure + build + windeployqt):
@@ -67,7 +73,7 @@
        Properties
        ============================================================ -->
   <Properties>
-    <DisplayName>DocuSearch</DisplayName>
+    <DisplayName>Docu-Search</DisplayName>
     <PublisherDisplayName>DocuSearch</PublisherDisplayName>
     <Description>Offline Intelligent Document Search &amp; OCR System for Windows 10 and Windows 11</Description>
     <Logo>assets\StoreLogo.png</Logo>
@@ -99,8 +105,8 @@
        has been accepted for this class of app is in
        docs/MS_STORE_SUBMISSION.md. documentsLibrary was removed in
        v1.7.11 - it is redundant for a full-trust app and only adds
-       reviewer scrutiny. broadFileSystemAccess was removed in v1.7.26
-       - a full-trust process already has the user's file rights. -->
+       reviewer scrutiny. broadFileSystemAccess was removed in
+       v1.7.26 - a full-trust process already has the user's file rights. -->
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
   </Capabilities>
@@ -114,7 +120,7 @@
         Executable="DocuSearch.exe"
         EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-          DisplayName="DocuSearch"
+          DisplayName="Docu-Search"
           Description="Offline Intelligent Document Search &amp; OCR System"
           BackgroundColor="#1F1F1F"
           Square150x150Logo="assets\Square150x150Logo.png"
@@ -183,7 +189,7 @@
             Executable="DocuSearch.exe"
             EntryPoint="Windows.FullTrustApplication">
           <desktop5:AppUserModelId
-              DisplayName="DocuSearch"
+              DisplayName="Docu-Search"
               ActivatedByShellShortcut="true" />
         </desktop5:Extension>
       </Extensions>
