@@ -18,8 +18,6 @@
   Store listing title is the reserved name "Docu-Search" (reserved
   in Partner Center 2026-12-16). The DisplayName values below match
   it exactly, so the Start-menu entry equals the Store listing.
-  Package identity (Identity Name/Publisher) is still stamped from
-  the Microsoft-assigned values — see make-msix.ps1.
 
   Packaging flows (both stamp Identity Version from CMakeLists.txt):
 
@@ -29,9 +27,8 @@
     # B. From the CI portable ZIP artifact — no source build needed:
     .\scripts\make-msix.ps1 -PortableZip dist\DocuSearch-1.7.26-portable.zip
 
-  Full Microsoft Store submission walkthrough (name reservation,
-  Partner Center identity values, listing assets, review notes):
-  see docs/MS_STORE_SUBMISSION.md.
+  Full Microsoft Store submission walkthrough (identity values,
+  listing assets, review notes): see docs/MS_STORE_SUBMISSION.md.
 
   Capabilities: runFullTrust is required — DocuSearch is a full Win32
   Qt 6 desktop app that runs OUTSIDE the MSIX app container, so it
@@ -56,16 +53,16 @@
   <!-- ============================================================
        Package identity
        ============================================================ -->
-  <!-- STORE SUBMISSION: replace Name and Publisher below with the EXACT
-       values Partner Center assigns when you reserve the app name
-       (Partner Center → App management → Product identity). The
-       placeholder values here only work for local self-signed
-       sideloading. scripts/make-msix.ps1 -IdentityName / -PublisherName
-       rewrite them for you; the self-signed cert's CN must match the
-       Publisher value exactly. -->
+  <!-- STORE SUBMISSION: Name and Publisher below are the REAL values
+       Microsoft assigned in Partner Center (App management → Product
+       identity, 2026-12-16, publisher display name "sarjees m").
+       Do NOT edit them by hand. scripts/make-msix.ps1 re-stamps the
+       same values from its defaults, and the sideload cert's CN must
+       match the Publisher exactly. Derived Package Family Name:
+       sarjeesm.Docu-Search_avewyrsb1h59m. -->
   <Identity
-      Name="DocuSearch.DocuSearch"
-      Publisher="CN=DocuSearch, O=DocuSearch, C=US"
+      Name="sarjeesm.Docu-Search"
+      Publisher="CN=02492365-8E44-4C1F-96C4-D778A335ACC1"
       Version="1.7.26.0"
       ProcessorArchitecture="x64" />
 
@@ -74,7 +71,7 @@
        ============================================================ -->
   <Properties>
     <DisplayName>Docu-Search</DisplayName>
-    <PublisherDisplayName>DocuSearch</PublisherDisplayName>
+    <PublisherDisplayName>sarjees m</PublisherDisplayName>
     <Description>Offline Intelligent Document Search &amp; OCR System for Windows 10 and Windows 11</Description>
     <Logo>assets\StoreLogo.png</Logo>
   </Properties>
