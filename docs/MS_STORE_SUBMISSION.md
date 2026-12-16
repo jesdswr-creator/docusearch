@@ -21,7 +21,7 @@ uploadable MSIX.
 | Privacy policy | PASS | `PRIVACY.md` — offline app, no collection, no network; host the URL before listing (§6) |
 | Third-party licenses | PASS | All components are commercial-redistribution-safe (§7); `THIRD-PARTY-NOTICES.md` ships in every package |
 | Code signing | SEE §5 | Store submission: unsigned MSIX is correct (Store re-signs). Sideload: `-Sign` creates a matching self-signed cert |
-| Partner Center identity | PART DONE | Account registered and name reserved (`Docu-Search`, 2026-12-16). Remaining: copy the three Product identity values and use them in §4 |
+| Partner Center identity | DONE | Name reserved (`Docu-Search`) and Microsoft-assigned identity baked into the manifest + script defaults (2026-12-16) — see §3 |
 | Listing assets | TODO (you) | Screenshots, age rating, pricing, contact details (§6); description draft ready below |
 
 ### 1.1 Qualification vs. Microsoft's official submission guide
@@ -39,7 +39,7 @@ Mapped against
 | Properties: privacy policy URL | READY — paste `https://github.com/jesdswr-creator/docusearch/blob/main/PRIVACY.md` (the app transmits nothing, but supply the URL anyway) |
 | Properties: contact details (required for business/company accounts) | YOU — your support email |
 | Age ratings: all questions required | YOU — all-"no" answers give the lowest tier (guidance in §6) |
-| Packages: at least one package | READY — `make-msix.ps1` produces the unsigned Store MSIX (§4); needs your three identity values first |
+| Packages: at least one package | READY — `make-msix.ps1 -PortableZip <zip>` produces the uploadable MSIX with NO extra arguments (identity baked in, §4) |
 | Store listings: description + at least 1 screenshot (4+ recommended) | READY + YOU — paste-ready description in §6; screenshots you capture (1366×768 minimum) |
 | Submission options: restricted capabilities justification | READY — `runFullTrust` is a restricted capability, so this section WILL appear; paste-ready justification in §6 |
 
@@ -76,35 +76,35 @@ Two caveats worth knowing (neither blocks a Store listing):
 **`Docu-Search`** (hyphen variant). That reservation is now the
 authoritative listing title. The MSIX manifest DisplayName was aligned
 to `Docu-Search` in the same update, so the Start-menu entry matches
-the Store listing. Package identity (Name/Publisher) is unaffected —
-those are the Microsoft-assigned values from Product identity (§3),
-not derived from the display name.
+the Store listing.
 
 ---
 
-## 3. One-time Partner Center setup (requires your account)
+## 3. Partner Center setup — identity values (DONE 2026-12-16)
 
-Everything above this line was automatable; the Store account is not —
-Microsoft requires a human-registered, verified developer account.
+The account is registered and the name reserved. Microsoft assigned
+the following product identity (App management → Product identity);
+these exact values are now baked into `installer/AppxManifest.xml`,
+`make-msix.ps1` defaults and `New-SelfSignedCert.ps1`:
 
-1. Register a Microsoft Store developer account at
-   `https://developer.microsoft.com/microsoft-store/partner-center/`
-   (individual or company; one-time registration fee, company accounts
-   need verification). A Microsoft Account + a Partner Center account
-   are the same thing here.
-2. **Reserve the app name**: Partner Center → Apps and Games → New
-   product → reserve **`Docu-Search`** — **DONE 2026-12-16.**
-3. Open Partner Center → your reserved app → **App management →
-   Product identity**. You will see three values that Microsoft
-   assigns:
-   - **Package/Identity Name** (e.g. `12345DocuSearch-...`) — NOT
-     necessarily the display name
-   - **Publisher** (e.g. `CN=0123ABCD-1234-...`)
-   - **Publisher display name**
+| Field | Value |
+|---|---|
+| Package/Identity Name | `sarjeesm.Docu-Search` |
+| Package/Identity Publisher | `CN=02492365-8E44-4C1F-96C4-D778A335ACC1` |
+| Package/Properties/PublisherDisplayName | `sarjees m` |
+| Package Family Name (PFN) | `sarjeesm.Docu-Search_avewyrsb1h59m` |
+| Package SID | `S-1-15-2-530551377-3854805644-2933581264-268636861-4074435196-2278150291-2075412022` |
 
-   These must go into the MSIX manifest verbatim — a mismatch is the
-   #1 cause of "package identity does not match this app's identity"
-   upload rejections.
+The PFN and Package SID are not needed for a basic submission, but
+keep them: the PFN is the app's stable identifier (used by
+`ms-windows-store://pdp/?PFN=...` deep links and by cloud services),
+and the Package SID is only required later if the app ever adds WNS
+push notifications or similar identity-bound services.
+
+A manifest/script identity mismatch is the #1 cause of "package
+identity does not match this app's identity" upload rejections — with
+the values above baked into all three places, that failure mode is
+eliminated.
 
 ## 4. Build the MSIX for Store upload
 
@@ -116,18 +116,17 @@ On any Windows 10/11 machine (no source build needed — Windows SDK for
 #   https://github.com/jesdswr-creator/docusearch/actions
 # unzip it, then from a clone of this repo:
 
-.\scripts\make-msix.ps1 `
-    -PortableZip C:\downloads\DocuSearch-1.7.26-portable.zip `
-    -IdentityName "<Package Identity Name from Partner Center>" `
-    -PublisherName "CN=<Publisher from Partner Center>" `
-    -PublisherDisplayName "<Publisher display name>"
+.\scripts\make-msix.ps1 -PortableZip C:\downloads\DocuSearch-1.7.26-portable.zip
 ```
+
+That is the whole command — the Partner Center identity values are the
+script defaults (§3), and the manifest already carries them too.
 
 What the script does: verifies the payload (main exe, OCR helper, Qt
 DLLs + SQLite plugin, `onnxruntime.dll`, `pdfium.dll`, BGE model),
 generates the manifest-referenced `assets\*.png` from the master icon,
 stamps `AppxManifest.xml` with the version from `CMakeLists.txt` and
-your identity values, then packs `dist\DocuSearch-<version>-x64.msix`
+the identity values, then packs `dist\DocuSearch-<version>-x64.msix`
 with MakeAppx (strict validation, `/nv` fallback to surface a readable
 error).
 
@@ -140,17 +139,19 @@ wants. (Alternative source-build flow:
 
 ```powershell
 .\scripts\make-msix.ps1 -PortableZip ...\DocuSearch-1.7.26-portable.zip -Sign -TrustCert
-# (-Sign creates a self-signed cert whose CN matches the manifest
-#  Publisher and signs the MSIX; -TrustCert imports it into
-#  LocalMachine\TrustedPeople — run elevated, once)
+# (-Sign creates a self-signed cert whose CN matches the REAL manifest
+#  Publisher (CN=02492365-...) automatically and signs the MSIX;
+#  -TrustCert imports it into LocalMachine\TrustedPeople — run
+#  elevated, once)
 Add-AppxPackage -Path .\dist\DocuSearch-1.7.26-x64.msix
 ```
 
-Then verify: Start-menu entry named **Docu-Search** with icon, search +
-index a folder on `D:\` (full-trust file access, no consent prompt),
-PDF preview, OCR on a scanned image, semantic toggle (BGE model
-bundled), clean uninstall under Settings → Apps. If all pass, the same
-MSIX (unsigned rebuild) goes to the Store.
+Then verify: Start-menu entry named **Docu-Search** published by
+**sarjees m** with icon, search + index a folder on `D:\` (full-trust
+file access, no consent prompt), PDF preview, OCR on a scanned image,
+semantic toggle (BGE model bundled), clean uninstall under
+Settings → Apps. If all pass, the same MSIX (unsigned rebuild) goes to
+the Store.
 
 ## 6. Listing checklist (Partner Center submission form)
 
@@ -204,9 +205,10 @@ Fields marked per the official "Create app submission" guide:
   > accounts. It needs full-trust desktop execution exactly like any
   > classic Win32 app packaged with the Desktop Bridge.
 
-- **Certification common pitfalls**: package identity must match the
-  reserved name's assigned identity exactly; each new submission needs
-  an incremented `Identity Version` (bump `project(VERSION ...)` in
+- **Certification common pitfalls**: package identity now matches the
+  reservation automatically (values baked in, §3) — the remaining
+  classic pitfall is versioning: each new submission needs an
+  incremented `Identity Version` (bump `project(VERSION ...)` in
   CMakeLists.txt — every filename/version stamps from there); no
   admin-privilege requirement at runtime (the MSIX runs per-user, the
   MSI is the only elevated installer and is not submitted to the
@@ -232,7 +234,8 @@ this reason).
 
 - Certification typically takes hours to a few days for a desktop app.
 - Each update: bump `CMakeLists.txt` version → CI builds → new
-  portable ZIP → `make-msix.ps1` with the same identity values →
-  submit (Version auto-increments from the single source).
+  portable ZIP → `make-msix.ps1 -PortableZip <zip>` → submit (Version
+  auto-increments from the single source; identity values never
+  change).
 - The MSI and portable ZIP remain for direct distribution; the Store
   listing is additive, not a replacement.
