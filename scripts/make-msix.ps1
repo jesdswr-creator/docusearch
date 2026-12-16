@@ -13,16 +13,14 @@
 #                      through windeployqt (build\bin\Release).
 #
 # Usage:
-#   # From the CI artifact (recommended):
+#   # From the CI artifact (recommended). NO identity arguments are
+#   # needed for Store submission — the Partner Center values Microsoft
+#   # assigned for the reserved name "Docu-Search" (2026-12-16) are the
+#   # defaults below:
 #   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.7.26-portable.zip
 #
-#   # For Microsoft Store submission, pass the identity values Partner
-#   # Center assigned when you reserved the app name:
-#   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.7.26-portable.zip `
-#       -IdentityName "<Package Identity Name from Partner Center>" `
-#       -PublisherName "CN=<Publisher string from Partner Center>"
-#
-#   # For local sideloading, add signing (self-signed cert, created for you):
+#   # For local sideloading, add signing (self-signed cert, created for
+#   # you — its CN matches the manifest Publisher automatically):
 #   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.7.26-portable.zip -Sign
 #
 # Output: dist\DocuSearch-<version>-x64.msix
@@ -40,12 +38,15 @@ param(
     # Version override. Default: parsed from CMakeLists.txt project(VERSION).
     [string]$Version = "",
 
-    # Package identity. For STORE SUBMISSION these MUST be replaced with
-    # the exact values from Partner Center -> App management -> Product
-    # identity. The defaults only work for local self-signed sideloading.
-    [string]$IdentityName = "DocuSearch.DocuSearch",
-    [string]$PublisherName = "CN=DocuSearch, O=DocuSearch, C=US",
-    [string]$PublisherDisplayName = "DocuSearch",
+    # Package identity — the REAL Microsoft-assigned values from
+    # Partner Center -> App management -> Product identity
+    # (2026-12-16, reserved name "Docu-Search"). Do not change them
+    # unless Microsoft ever reassigns the identity. Override only if
+    # you are packaging a DIFFERENT reservation; for sideload, the
+    # self-signed cert's CN must match PublisherName exactly.
+    [string]$IdentityName = "sarjeesm.Docu-Search",
+    [string]$PublisherName = "CN=02492365-8E44-4C1F-96C4-D778A335ACC1",
+    [string]$PublisherDisplayName = "sarjees m",
 
     # Create a self-signed cert (or use -CertPfx) and sign the MSIX for
     # local sideload testing. NOT needed for Store upload — the Store
