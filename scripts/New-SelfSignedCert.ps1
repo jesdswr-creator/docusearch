@@ -5,9 +5,18 @@
 # and exports it to a .pfx file (with password) plus a .cer file
 # (for trusting on target machines).
 #
+# IMPORTANT: the subject MUST be byte-for-byte identical to the
+# Publisher in installer/AppxManifest.xml, otherwise Add-AppxPackage
+# rejects the signed package ("publisher mismatch"). The default
+# below is the REAL Partner Center Publisher assigned for the
+# reserved name "Docu-Search" (2026-12-16) — it matches both the
+# manifest and make-msix.ps1's -PublisherName default.
+#
 # Usage:
 #   .\scripts\New-SelfSignedCert.ps1
-#   .\scripts\New-SelfSignedCert.ps1 -Subject "CN=DocuSearch" -Password "MySecret"
+#   .\scripts\New-SelfSignedCert.ps1 -Password "MySecret"
+#
+# (Override -Subject ONLY if Microsoft ever reassigns the identity.)
 #
 # After running this:
 #   1. Install the .cer into "Trusted People" on the target PC:
@@ -16,11 +25,14 @@
 #        .\scripts\build-release.ps1 -MakeMsix -Sign `
 #           -CertPfx .\DocuSearch.pfx -CertPassword "MySecret"
 #   3. Install the signed MSIX:
-#        Add-AppxPackage .\DocuSearch-1.0.0.0-x64.msix
+#        Add-AppxPackage .\DocuSearch-1.7.26-x64.msix
+#
+# Simpler alternative: make-msix.ps1 -Sign creates a matching cert
+# and signs the MSIX in one step.
 # ============================================================
 
 param(
-    [string]$Subject  = "CN=DocuSearch, O=DocuSearch, C=US",
+    [string]$Subject  = "CN=02492365-8E44-4C1F-96C4-D778A335ACC1",
     [string]$Password = "DocuSearch2026!",
     [string]$OutDir   = ".\certs"
 )
@@ -76,5 +88,5 @@ Write-Host "       .\scripts\build-release.ps1 -MakeMsix -Sign \"
 Write-Host "         -CertPfx `"$pfxPath`" -CertPassword `"$Password`""
 Write-Host ""
 Write-Host "  3. Install the signed MSIX:"
-Write-Host "       Add-AppxPackage .\dist\DocuSearch-1.0.0.0-x64.msix"
+Write-Host "       Add-AppxPackage .\dist\DocuSearch-1.7.26-x64.msix"
 Write-Host "==========================================================" -ForegroundColor Yellow
