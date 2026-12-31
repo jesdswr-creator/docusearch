@@ -32,8 +32,35 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#ifdef Q_OS_WIN
+#  include <windows.h>
+#endif
+#ifndef Q_OS_WIN
+#  include <sys/stat.h>
+#endif
 
 namespace DocuSearch {
+namespace {
+QString physicalIdentity(const QString& path) {
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) return {};
+    return QStringLiteral("%1:%2:%3").arg(info.dwVolumeSerialNumber)
+        .arg(info.nFileIndexHigh).arg(info.nFileIndexLow);
+#else
+    struct stat st{};
+    if (stat(QFile::encodeName(path).constData(), &st) != 0) return {};
+    return QStringLiteral("%1:%2").arg(qulonglong(st.st_dev)).arg(qulonglong(st.st_ino));
+#endif
+}
+} // namespace
 
 DuplicateScanController::DuplicateScanController(QObject* parent)
     : QObject(parent) {
@@ -89,7 +116,15 @@ bool DuplicateScanController::moveFileKeepingName(const QString& src,
             if (!QFileInfo::exists(candidate)) break;
         }
     }
+#ifdef Q_OS_WIN
+    // QFile::rename may copy+unlink internally. Do not let that silently
+    // bypass the explicit full-hash cross-volume verification below.
+    const QString ns = QDir::toNativeSeparators(src), nd = QDir::toNativeSeparators(candidate);
+    if (MoveFileW(reinterpret_cast<LPCWSTR>(ns.utf16()),
+                  reinterpret_cast<LPCWSTR>(nd.utf16()))) return true;
+#else
     if (QFile::rename(src, candidate)) return true;
+#endif
     const QString sourceHash = FileUtils::sha256OfFile(src);
     if (sourceHash.isEmpty() || !QFile::copy(src, candidate)) return false;
     if (QFileInfo(candidate).size() != fi.size() ||
@@ -151,7 +186,8 @@ bool DuplicateScanController::canMoveVerifiedCopy(
         || !doomed.contains(index)) return false;
     const QString source = hits[index].path;
     const QFileInfo before(source);
-    if (!before.isFile()) return false;
+    const QString sourceId = physicalIdentity(source);
+    if (!before.isFile() || sourceId.isEmpty()) return false;
     const QString h = FileUtils::sha256OfFile(source);
     if (h.isEmpty() || keys[index] != QStringLiteral("%1:%2").arg(before.size()).arg(h))
         return false;
@@ -159,13 +195,16 @@ bool DuplicateScanController::canMoveVerifiedCopy(
         if (j == index || doomed.contains(j) || keys[j] != keys[index]) continue;
         const QString keeper = hits[j].path;
         if (pathIdentityKey(keeper) == pathIdentityKey(source)) continue;
+        const QString keeperId = physicalIdentity(keeper);
+        if (keeperId.isEmpty() || keeperId == sourceId) continue;
         const QFileInfo kBefore(keeper);
         if (!kBefore.isFile() || kBefore.size() != before.size()) continue;
         const QString kh = FileUtils::sha256OfFile(keeper);
         const QFileInfo kAfter(keeper), after(source);
         if (kh == h && kAfter.isFile() && after.isFile() &&
             kAfter.size() == kBefore.size() && kAfter.lastModified() == kBefore.lastModified() &&
-            after.size() == before.size() && after.lastModified() == before.lastModified())
+            after.size() == before.size() && after.lastModified() == before.lastModified() &&
+            physicalIdentity(source) == sourceId && physicalIdentity(keeper) == keeperId)
             return true;
     }
     return false;
@@ -454,7 +493,8 @@ void DuplicateScanController::start(const QString& dbPath) {
                     ++droppedSingletons;   // keep the summary honest
                     continue;
                 }
-                const QString ident = pathIdentityKey(hits[i].path);
+                const QString ident = physicalIdentity(hits[i].path);
+                if (ident.isEmpty()) { ++unreadable; continue; }
                 if (seenIdentity.contains(ident)) {
                     ++staleRows;           // one file, two rows: shadow
                     continue;
@@ -468,7 +508,7 @@ void DuplicateScanController::start(const QString& dbPath) {
                 if (fullHash.isEmpty() || !after.isFile() ||
                     before.size() != after.size() ||
                     before.lastModified() != after.lastModified() ||
-                    before.size() != hits[i].size) {
+                    before.size() != hits[i].size || physicalIdentity(hits[i].path) != ident) {
                     ++unreadable;
                     continue;
                 }
