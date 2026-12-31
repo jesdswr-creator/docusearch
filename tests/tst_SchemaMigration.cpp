@@ -26,6 +26,7 @@
 
 #include <QtTest/QtTest>
 #include <QTemporaryDir>
+#include <QDir>
 #include <sqlite3.h>
 #include <memory>
 #include <vector>
@@ -90,6 +91,38 @@ private:
 
 private slots:
 
+    void removesOnlyIdenticalChunkRowsAndMakesBackup() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db;
+        QString err;
+        QVERIFY(db.open(dir.path() + "/index.sqlite3", &err));
+        QVERIFY(Schema::initialize(db));
+        QVERIFY(db.exec("INSERT INTO Files(id,path,filename) VALUES"
+                        "(1,'one.pdf','one.pdf'),(2,'two.pdf','two.pdf');"));
+        QVERIFY(db.exec("INSERT INTO EmbeddingChunks(file_id,chunk_index,start_offset,end_offset,"
+                        "embedding,status,algo_version) VALUES"
+                        "(1,0,0,100,X'01','ready',1),"
+                        "(1,1,0,100,X'01','ready',1),"
+                        "(1,2,0,100,X'02','ready',1),"
+                        "(1,3,0,100,X'01','pending',1),"
+                        "(1,4,0,100,X'01','ready',2),"
+                        "(1,5,1,100,X'01','ready',1),"
+                        "(2,0,0,100,X'01','ready',1);"));
+        QVERIFY(db.exec("PRAGMA user_version=4;"));
+        QVERIFY(Schema::initialize(db));
+        QCOMPARE(Schema::currentVersion(db), 5);
+        sqlite3_stmt* stmt = nullptr;
+        QCOMPARE(sqlite3_prepare_v2(db.raw(),"SELECT count(*) FROM EmbeddingChunks;",
+                                    -1,&stmt,nullptr),SQLITE_OK);
+        QCOMPARE(sqlite3_step(stmt),SQLITE_ROW);
+        QCOMPARE(sqlite3_column_int(stmt,0),6);
+        sqlite3_finalize(stmt);
+        QCOMPARE(QDir(dir.path()).entryList(QStringList{"*.before-v5-*.sqlite3"},
+                 QDir::Files).size(),1);
+        QVERIFY(Schema::initialize(db));
+    }
+
     // ---- fresh install -----------------------------------------------------
 
     void freshInstallGetsCompleteV4Schema() {
@@ -98,7 +131,7 @@ private slots:
         QVERIFY(db.open(":memory:", &err));
         QVERIFY(Schema::initialize(db));
 
-        QCOMPARE(Schema::currentVersion(db), 4);
+        QCOMPARE(Schema::currentVersion(db), 5);
         // EmbeddingChunks used to be created ONLY by the v2→v3 migration,
         // which never ran (version was clobbered first) — every chunk
         // query failed to prepare and chunked embeddings were silently
@@ -134,7 +167,7 @@ private slots:
         db.exec("UPDATE SemanticSettings SET value='0.65' WHERE key='similarity_threshold';");
 
         QVERIFY(Schema::initialize(db));
-        QCOMPARE(Schema::currentVersion(db), 4);
+        QCOMPARE(Schema::currentVersion(db), 5);
         // Legacy default survives the v3→v4 migration untouched.
         QCOMPARE(settingValue(db, "similarity_threshold"), QString("0.65"));
 
@@ -172,7 +205,7 @@ private slots:
 
         QVERIFY(Schema::initialize(db));
 
-        QCOMPARE(Schema::currentVersion(db), 4);
+        QCOMPARE(Schema::currentVersion(db), 5);
         // The migration ran (version was still 3) → it added the
         // column to the pre-existing legacy table.
         QVERIFY(tableHasColumn(db, "BgeEmbeddings", "algo_version"));

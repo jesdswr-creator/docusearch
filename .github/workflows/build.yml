@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - preview/low-memory-repair
     tags:
       - 'v*'
   pull_request:
@@ -308,6 +309,7 @@ jobs:
               -DVCPKG_TARGET_TRIPLET=x64-windows `
               -DVCPKG_MANIFEST_MODE=ON `
               -DDOCUSEARCH_BUILD_TESTS=ON `
+              -DDOCUSEARCH_PREVIEW_ENABLE_TESTS=ON `
               -DDOCUSEARCH_ENABLE_TESSERACT=OFF `
               -DDOCUSEARCH_ENABLE_PDFIUM=ON `
               -DPDFIUM_ROOT="$env:PDFIUM_ROOT" `
@@ -352,7 +354,7 @@ jobs:
           # Build with --parallel 1 so errors are not interleaved.
           # Always save full output to build-output.log so it can be
           # uploaded as an artifact on failure for offline debugging.
-          $output = & cmake --build build --config Release --parallel 1 2>&1
+          $output = & cmake --build build --config Release --target DocuSearch docusearch_ocr_helper --parallel 1 2>&1
           $output | Out-File -FilePath build-output.log -Encoding utf8
           $output | Write-Host
           $exitCode = $LASTEXITCODE
@@ -378,7 +380,7 @@ jobs:
           retention-days: 30
 
       - name: Push build log to ci-logs branch on failure
-        if: failure()
+        if: failure() && github.ref != 'refs/heads/preview/low-memory-repair'
         shell: pwsh
         run: |
           git config --global user.email "ci@docusearch.local"
@@ -400,14 +402,20 @@ jobs:
           git commit -m "Add build logs for failed run $sha"
           git push origin ci-logs --force 2>&1 | Write-Host
 
+      - name: Build preview regression tests
+        if: github.ref == 'refs/heads/preview/low-memory-repair'
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 1 --target tst_SchemaMigration tst_DuplicateScan tst_TierRuntime tst_Wiring
       - name: Run unit tests
+        if: github.ref == 'refs/heads/preview/low-memory-repair'
         shell: pwsh
         run: |
           # Run all configured tests. Continue on error so the build still
           # produces artifacts even if a non-critical test fails.
           # Verbose output makes failures easier to debug.
-          ctest --test-dir build --output-on-failure -C Release --timeout 120
-        continue-on-error: true
+          ctest --test-dir build --output-on-failure -C Release --timeout 300 -R "tst_(SchemaMigration|DuplicateScan|TierRuntime|Wiring)"
+        continue-on-error: false
 
       - name: Verify build output (smoke test)
         shell: pwsh

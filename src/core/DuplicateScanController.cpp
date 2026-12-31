@@ -90,8 +90,12 @@ bool DuplicateScanController::moveFileKeepingName(const QString& src,
         }
     }
     if (QFile::rename(src, candidate)) return true;
-    if (!QFile::copy(src, candidate))  return false;
-    if (QFileInfo(candidate).size() != fi.size()) {
+    const QString sourceHash = FileUtils::sha256OfFile(src);
+    if (sourceHash.isEmpty() || !QFile::copy(src, candidate)) return false;
+    if (QFileInfo(candidate).size() != fi.size() ||
+        FileUtils::sha256OfFile(candidate) != sourceHash ||
+        FileUtils::sha256OfFile(src) != sourceHash ||
+        QFileInfo(src).lastModified() != fi.lastModified()) {
         QFile::remove(candidate);        // copy unverifiable — keep original
         return false;
     }
@@ -138,6 +142,33 @@ QList<int> DuplicateScanController::selectDoomedCopies(
         if (groupsActed) ++(*groupsActed);
     }
     return doomed;
+}
+
+bool DuplicateScanController::canMoveVerifiedCopy(
+        const QList<SearchHit>& hits, const QStringList& keys,
+        const QList<int>& doomed, int index) {
+    if (hits.size() != keys.size() || index < 0 || index >= hits.size()
+        || !doomed.contains(index)) return false;
+    const QString source = hits[index].path;
+    const QFileInfo before(source);
+    if (!before.isFile()) return false;
+    const QString h = FileUtils::sha256OfFile(source);
+    if (h.isEmpty() || keys[index] != QStringLiteral("%1:%2").arg(before.size()).arg(h))
+        return false;
+    for (int j = 0; j < hits.size(); ++j) {
+        if (j == index || doomed.contains(j) || keys[j] != keys[index]) continue;
+        const QString keeper = hits[j].path;
+        if (pathIdentityKey(keeper) == pathIdentityKey(source)) continue;
+        const QFileInfo kBefore(keeper);
+        if (!kBefore.isFile() || kBefore.size() != before.size()) continue;
+        const QString kh = FileUtils::sha256OfFile(keeper);
+        const QFileInfo kAfter(keeper), after(source);
+        if (kh == h && kAfter.isFile() && after.isFile() &&
+            kAfter.size() == kBefore.size() && kAfter.lastModified() == kBefore.lastModified() &&
+            after.size() == before.size() && after.lastModified() == before.lastModified())
+            return true;
+    }
+    return false;
 }
 
 // ============================================================
@@ -428,9 +459,23 @@ void DuplicateScanController::start(const QString& dbPath) {
                     ++staleRows;           // one file, two rows: shadow
                     continue;
                 }
+                // Re-hash the entire candidate from disk, not only the cached
+                // prefix. Snapshot live size and time around the read.
+                const QFileInfo before(hits[i].path);
+                const auto fullHash = FileUtils::sha256OfFile(hits[i].path);
+                const QFileInfo after(hits[i].path);
+                if (cancelledFlag->load()) { result->cancelled = true; break; }
+                if (fullHash.isEmpty() || !after.isFile() ||
+                    before.size() != after.size() ||
+                    before.lastModified() != after.lastModified() ||
+                    before.size() != hits[i].size) {
+                    ++unreadable;
+                    continue;
+                }
                 seenIdentity.insert(ident);
                 verified.append(hits[i]);
-                verifiedHashes.append(hashes[i]);
+                verifiedHashes.append(QStringLiteral("%1:%2")
+                    .arg(after.size()).arg(fullHash));
             }
             QHash<QString, int> aliveSize;
             for (const QString& hs : verifiedHashes) ++aliveSize[hs];
@@ -445,6 +490,7 @@ void DuplicateScanController::start(const QString& dbPath) {
             hits   = std::move(paired);
             hashes = std::move(pairedHashes);
         }
+        result->unreadable = unreadable;
         result->droppedSingletons = droppedSingletons;
         result->staleRows         = staleRows;
 

@@ -39,7 +39,12 @@ SystemProfile SystemProfiler::detect() {
     p.freeRAM  = 4LL * (1LL << 30);
 #endif
 
-    if (p.totalRAM > 0 && p.totalRAM < 6LL * (1LL << 30)) {
+    if (!qEnvironmentVariableIsEmpty("DOCUSEARCH_TEST_PROFILE") &&
+        qEnvironmentVariableIntValue("DOCUSEARCH_TEST_RAM_GB") == 4) {
+        p.totalRAM = 4LL * (1LL << 30);
+        p.freeRAM = qMin(p.freeRAM, p.totalRAM);
+    }
+    if (p.totalRAM <= 0 || p.totalRAM < 6LL * (1LL << 30)) {
         p.tier = SystemTier::LowEnd;
     } else if (p.totalRAM < 32LL * (1LL << 30)) {
         p.tier = SystemTier::MidRange;

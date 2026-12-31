@@ -14,6 +14,9 @@
 #include "database/Database.h"
 #include "embeddings/BgeEmbeddingDb.h"
 #include "core/Logger.h"
+#include "core/SystemProfile.h"
+#include "core/MemoryMonitor.h"
+#include "core/Config.h"
 
 #include <QTimer>
 #include <sqlite3.h>
@@ -68,6 +71,22 @@ void EmbeddingController::ensureBackfill()
     if (m_paused.load() || m_backfillRunning || m_rebuildPurging
         || !m_service || !m_service->isReady() || !m_db)
         return;
+    // CPU pressure affects only background backfill; already-indexed
+    // keyword and semantic searches stay live. Recovery retries one at a
+    // time, not an unbounded number of queued timers.
+    const auto settings = Config::instance().load();
+    const auto* monitor = MemoryMonitor::instance();
+    if (monitor && settings.pauseOnHeavyLoad &&
+        monitor->cpuPercent() >= settings.cpuPauseThresholdPct) {
+        if (!m_cpuRetryPending) {
+            m_cpuRetryPending = true;
+            QTimer::singleShot(1000, this, [this]() {
+                m_cpuRetryPending = false;
+                ensureBackfill();
+            });
+        }
+        return;
+    }
     sqlite3* raw = m_db->raw();
     if (!raw) return;
 
@@ -151,8 +170,10 @@ void EmbeddingController::ensureBackfill()
     // is the pressure-aware byte cap that keeps this thread burst small
     // on low-RAM machines; files beyond it arrive with the next chained
     // batch (ORDER BY file_id — no starvation).
-    const qint64 batchBudgetBytes = m_pressureMode.load()
-        ? kBatchTextBytesPressure : kBatchTextBytesNormal;
+    const bool low = SystemProfiler::instance()->tier() == SystemTier::LowEnd;
+    const qint64 batchBudgetBytes = low ? 2 * 1024 * 1024 :
+        (m_pressureMode.load() ? kBatchTextBytesPressure : kBatchTextBytesNormal);
+    const int batchMaxFiles = monitor ? (low ? 2 : (m_pressureMode.load() ? 4 : 8)) : 500;
     qint64 batchBytes = 0;
     {
         sqlite3_stmt* sel = nullptr;
@@ -177,7 +198,7 @@ void EmbeddingController::ensureBackfill()
                     fileIds.append(fileId);
                     texts.append(QString::fromUtf8(
                         reinterpret_cast<const char*>(c)));
-                    if (batchBytes >= batchBudgetBytes) break;
+                    if (batchBytes >= batchBudgetBytes || fileIds.size() >= batchMaxFiles) break;
                 }
             }
             sqlite3_finalize(sel);
@@ -218,7 +239,7 @@ void EmbeddingController::ensureBackfill()
                     fileIds.append(fileId);
                     texts.append(QString::fromUtf8(
                         reinterpret_cast<const char*>(c)));
-                    if (batchBytes >= batchBudgetBytes) break;
+                    if (batchBytes >= batchBudgetBytes || fileIds.size() >= batchMaxFiles) break;
                 }
             }
             sqlite3_finalize(sel);
@@ -296,7 +317,11 @@ void EmbeddingController::noteEmbeddingFinished(int success, int fail)
         // running back-to-back. The old 250 ms flat delay stretched the
         // whole backlog for no benefit on healthy machines — keep 25 ms
         // there. Either way inference is off the UI thread.
-        const int chainDelayMs = m_pressureMode.load() ? 250 : 25;
+        const bool low = SystemProfiler::instance()->tier() == SystemTier::LowEnd;
+        const auto settings = Config::instance().load();
+        const auto* monitor = MemoryMonitor::instance();
+        const bool over = monitor && monitor->cpuPercent() > settings.cpuTargetPct;
+        const int chainDelayMs = low || over ? 300 : (m_pressureMode.load() ? 250 : 25);
         QTimer::singleShot(chainDelayMs, this, [this]() { ensureBackfill(); });
     }
 }

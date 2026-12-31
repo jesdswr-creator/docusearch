@@ -62,7 +62,8 @@ public:
         const std::vector<float>& queryEmbedding,
         int topK,
         float threshold,
-        const std::atomic<bool>* cancel = nullptr);
+        const std::atomic<bool>* cancel = nullptr,
+        bool withoutCurrentChunks = false);
 
     // Search for similar embeddings ONLY within the given set of file IDs.
     // This is the recommended approach for hybrid search — first get the

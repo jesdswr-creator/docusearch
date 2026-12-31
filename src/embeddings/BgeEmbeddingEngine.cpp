@@ -4,6 +4,7 @@
 
 #include "BgeEmbeddingEngine.h"
 #include "../core/Logger.h"
+#include "../core/SystemProfile.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -62,7 +63,11 @@ bool BgeEmbeddingEngine::initialize(const QString& modelPath) {
         // effectively days. (cores - 1, floor 4) turns that into tens of
         // minutes on any modern CPU while still leaving one core for the
         // UI. Inter-op stays 1 — the BGE graph is sequential anyway.
-        const int inferenceThreads = qMax(4, QThread::idealThreadCount() - 1);
+        const auto profile = SystemProfiler::instance()->profile();
+        const int cap = profile.tier == SystemTier::LowEnd ? 2 : 4;
+        const int inferenceThreads = qBound(1, profile.cpuCores - 1, cap);
+        opts->AddConfigEntry("session.intra_op.allow_spinning", "0");
+        opts->AddConfigEntry("session.inter_op.allow_spinning", "0");
         opts->SetIntraOpNumThreads(inferenceThreads);
         opts->SetInterOpNumThreads(1);
         opts->SetGraphOptimizationLevel(

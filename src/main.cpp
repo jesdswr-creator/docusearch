@@ -24,6 +24,12 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QSharedMemory>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QCryptographicHash>
 #include <QMessageBox>
 #include <QFuture>
 #include <QFutureWatcher>
@@ -58,9 +64,40 @@ int main(int argc, char* argv[]) {
     app.setOrganizationName(Constants::kOrgName);
     app.setOrganizationDomain(Constants::kOrgDomain);
 
+    // A deliberately opt-in isolated profile for acceptance testing.
+    // A new empty directory is required; a marked existing profile can reopen.
+    // Never redirect the normal installed app automatically.
+    QString instanceKey = QStringLiteral("docusearch-single-instance");
+    const QString profileArg = qEnvironmentVariable("DOCUSEARCH_TEST_PROFILE");
+    if (!profileArg.isEmpty()) {
+        QDir dir(profileArg);
+        if (!QDir::isAbsolutePath(profileArg) ||
+            (!dir.exists() && !QDir().mkpath(profileArg))) return 2;
+        const QString canonical = QFileInfo(dir.absolutePath()).canonicalFilePath();
+        if (canonical.isEmpty()) return 2;
+        QFile marker(canonical + "/.docusearch-acceptance-profile");
+        const QString expected = QStringLiteral("DocuSearch isolated profile v1");
+        if (!marker.exists()) {
+            if (!dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty())
+                return 2;
+            if (!marker.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return 2;
+            if (marker.write(expected.toUtf8()) != expected.toUtf8().size()) return 2;
+            marker.close();
+        } else {
+            if (!marker.open(QIODevice::ReadOnly) || marker.readAll() != expected.toUtf8())
+                return 2;
+            marker.close();
+        }
+        qputenv("DOCUSEARCH_TEST_PROFILE", canonical.toUtf8());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, canonical + "/settings");
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, canonical + "/settings-system");
+        QStandardPaths::setTestModeEnabled(true);
+        instanceKey += "-" + QString::fromLatin1(QCryptographicHash::hash(
+            canonical.toUtf8(), QCryptographicHash::Sha256).toHex());
+    }
     // ── v1.7.8: SINGLE-INSTANCE GUARD ──
-    auto* instanceGuard =
-        new QSharedMemory(QStringLiteral("docusearch-single-instance"));
+    auto* instanceGuard = new QSharedMemory(instanceKey);
     bool anotherInstance = false;
     if (instanceGuard->attach(QSharedMemory::ReadOnly)) {
         anotherInstance = true;

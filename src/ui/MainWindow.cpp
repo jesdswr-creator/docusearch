@@ -4940,7 +4940,11 @@ void MainWindow::onDeleteDuplicateCopies() {
 
         // Re-check right before moving: the dialog pumped the event
         // loop, the user may have acted in the meantime.
-        if (!QFileInfo::exists(p)) continue;
+        if (!DuplicateScanController::canMoveVerifiedCopy(
+                dupResults_, dupKeys_, doomed, doomed[pos])) {
+            ++failed;
+            continue;
+        }
         const bool ok = toRecycleBin
             ? QFile::moveToTrash(p)
             : DuplicateScanController::moveFileKeepingName(p, destDir);

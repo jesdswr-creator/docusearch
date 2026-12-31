@@ -142,6 +142,7 @@ private slots:
     void purgeEmbeddingsTick();
 
 private:
+    bool m_cpuRetryPending = false;
     Database*          m_db      = nullptr;
     IEmbeddingService* m_service = nullptr;
 

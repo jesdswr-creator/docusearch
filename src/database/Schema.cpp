@@ -7,6 +7,10 @@
 #include "../core/Logger.h"
 
 #include <sqlite3.h>
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QUuid>
 
 namespace DocuSearch {
 
@@ -292,7 +296,47 @@ bool Schema::migrate(Database& db) {
         if (!migrateV3ToV4(db)) return false;
     }
 
-    db.exec(QString("PRAGMA user_version = %1;").arg(kLatestSchemaVersion));
+    if (cur < 5) {
+        // Save a consistent pre-repair snapshot, including WAL contents.
+        // Never delete rows if the backup or transaction cannot be completed.
+        const QString backup = db.path() + QStringLiteral(".before-v5-") +
+            QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".sqlite3");
+        sqlite3* out = nullptr;
+        const bool memoryOnly = db.path() == QStringLiteral(":memory:");
+        const int opened = memoryOnly ? SQLITE_ERROR : sqlite3_open_v2(
+            backup.toUtf8().constData(), &out,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+        bool copied = memoryOnly;
+        if (opened == SQLITE_OK) {
+            sqlite3_backup* job = sqlite3_backup_init(out, "main", db.raw(), "main");
+            if (job) {
+                const int rc = sqlite3_backup_step(job, -1);
+                const int fin = sqlite3_backup_finish(job);
+                copied = rc == SQLITE_DONE && fin == SQLITE_OK;
+            }
+        }
+        if (out) sqlite3_close(out);
+        if (!copied) {
+            QFile::remove(backup);
+            DS_ERROR("Database", "v5 migration backup failed; no duplicate vectors removed.");
+            return false;
+        }
+        if (!db.begin()) return false;
+        // Compare full blob bytes and all ranking-relevant identity fields.
+        // Preserve any distinct vector, offset, status, algorithm or file.
+        if (!db.exec("DELETE FROM EmbeddingChunks AS d WHERE EXISTS ("
+                     "SELECT 1 FROM EmbeddingChunks AS k WHERE k.file_id=d.file_id "
+                     "AND k.chunk_id<d.chunk_id AND k.start_offset IS d.start_offset "
+                     "AND k.end_offset IS d.end_offset AND k.algo_version IS d.algo_version "
+                     "AND k.status IS d.status AND k.embedding IS d.embedding);")
+            || !db.exec("PRAGMA user_version=5;") || !db.commit()) {
+            db.rollback();
+            DS_ERROR("Database", "v5 migration rolled back; backup: " + backup);
+            return false;
+        }
+        DS_INFO("Database", "v5 duplicate vector repair complete. Recovery snapshot: " + backup);
+    }
+    if (!db.exec(QString("PRAGMA user_version = %1;").arg(kLatestSchemaVersion))) return false;
     DS_INFO("Database", QString("Schema migrated to v%1").arg(kLatestSchemaVersion));
     return true;
 }

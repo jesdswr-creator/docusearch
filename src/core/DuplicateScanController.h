@@ -96,6 +96,10 @@ public:
     // >= 2 files that still exist, the NEWEST copy is kept and the rest
     // are doomed. Returns indices into `hits`; never dooms a group's
     // last survivor. *reclaimBytes / *groupsActed are optional outs.
+    // Immediately before moving a file, require an unchanged live full-hash
+    // match with the original kept file (never one of the doomed copies).
+    static bool canMoveVerifiedCopy(const QList<SearchHit>& hits,
+        const QStringList& groupKeys, const QList<int>& doomed, int index);
     static QList<int> selectDoomedCopies(const QList<SearchHit>& hits,
                                          const QStringList& groupKeys,
                                          qint64* reclaimBytes = nullptr,

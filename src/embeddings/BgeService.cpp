@@ -158,23 +158,14 @@ std::vector<SemanticHit> BgeService::searchChunksAll(
         if (cancel && cancel->load()) return {};
         const float bestChunk = m_database->lastBestSimilarity();
 
-        // v1.7.26: skip the full-document pass when the chunk scan already
-        // delivered enough precise hits. The document pass exists to keep
-        // pre-chunking indexes searchable; running it after a saturated
-        // chunk scan doubled the query cost for no visible gain (its
-        // extras were trimmed away by the topK cut anyway).
-        if (static_cast<int>(chunkHits.size()) >= topK) {
-            m_database->setLastBestSimilarity(bestChunk);
-            return chunkHits;
-        }
-
         // Full-document path. CRITICAL for indexes built before chunked
         // embedding existed: those files have NO EmbeddingChunks rows, so
         // a chunks-only scan made the whole semantic index look dead
         // ("no embeddings to compare yet" forever, despite thousands of
         // embedded documents). Scanning document embeddings as well keeps
         // them searchable while the chunk backfill drains.
-        auto docHits = m_database->searchSimilar(queryEmbed, topK, threshold, cancel);
+        auto docHits = m_database->searchSimilar(queryEmbed, topK, threshold, cancel,
+            static_cast<int>(chunkHits.size()) >= topK);
         if (cancel && cancel->load()) return {};
         const float bestDoc = m_database->lastBestSimilarity();
 
@@ -288,8 +279,9 @@ bool BgeService::embedDocumentChunked(int fileId, const QString& text) {
             }
 
             chunkIndex++;
-            offset = end - OVERLAP;
-            if (offset >= textLen) break;
+            const int nextOffset = end - OVERLAP;
+            if (end == textLen || nextOffset <= offset) break;
+            offset = nextOffset;
             // Cap at 50 chunks to prevent runaway on huge files.
             if (chunkIndex >= 50) break;
         }
@@ -410,8 +402,9 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                                 chunks.push_back(std::move(cd));
                             }
                             ++chunkIndex;
-                            offset = end - OVERLAP;
-                            if (offset >= textLen) break;
+                            const int nextOffset = end - OVERLAP;
+                            if (end == textLen || nextOffset <= offset) break;
+                            offset = nextOffset;
                         }
                         if (!chunks.empty()) {
                             database->storeChunks(fileId, chunks);

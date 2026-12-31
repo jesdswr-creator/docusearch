@@ -34,7 +34,9 @@ Config::Config() : QObject(nullptr) {
 Config::~Config() = default;
 
 QString Config::dataDir() const {
-    QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QString path = qEnvironmentVariable("DOCUSEARCH_TEST_PROFILE");
+    if (!path.isEmpty()) path += "/data";
+    else path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (path.isEmpty())
         path = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     QDir().mkpath(path);

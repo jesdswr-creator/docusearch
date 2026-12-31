@@ -16,8 +16,12 @@
 # without them. Skip the whole test subdirectory until the runner
 # regression is understood. Re-enable by deleting the early return() below
 # (or reverting this commit).
-message(STATUS "tests/CMakeLists: test targets temporarily disabled (CI runner regression at end of Build step; see run #357/#358/#359)")
-return()
+# Only the isolated temporary branch needs this explicit opt-in.
+option(DOCUSEARCH_PREVIEW_ENABLE_TESTS "Enable preview regression targets" OFF)
+if(NOT DOCUSEARCH_PREVIEW_ENABLE_TESTS)
+    message(STATUS "tests/CMakeLists: test targets disabled unless preview opt-in")
+    return()
+endif()
 # ============================================================
 # tests/CMakeLists.txt — Unit-test wiring
 # ============================================================
@@ -119,6 +123,7 @@ target_sources(tst_Wiring PRIVATE
     ../src/core/SehTranslator.cpp
     ../src/core/ExtractionController.cpp
     ../src/embeddings/EmbeddingController.cpp
+    ../src/core/MemoryMonitor.cpp
 )
 
 docusearch_add_test(tst_TierRuntime)

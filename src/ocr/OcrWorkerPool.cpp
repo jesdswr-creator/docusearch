@@ -116,7 +116,7 @@ QImage prepareForOcr(QImage img) {
 int readSystemCpuUsage() {
 #ifdef Q_OS_WIN
     // We sample total system CPU via GetSystemTimes (idle vs total).
-    static FILETIME prevIdle{}, prevKernel{}, prevUser{};
+    thread_local FILETIME prevIdle{}, prevKernel{}, prevUser{};
     FILETIME idle, kernel, user;
     if (!GetSystemTimes(&idle, &kernel, &user)) return -1;
     auto toU64 = [](const FILETIME& ft){
@@ -124,10 +124,9 @@ int readSystemCpuUsage() {
     };
     const ULONGLONG id = toU64(idle),     ker = toU64(kernel),    usr = toU64(user);
     const ULONGLONG pid = toU64(prevIdle), pk = toU64(prevKernel), pu = toU64(prevUser);
-    const ULONGLONG sys = (ker - pk) + (usr - pu);
-    const ULONGLONG total = sys + (id - pid);
+    const ULONGLONG total = (ker - pk) + (usr - pu);
     prevIdle = idle; prevKernel = kernel; prevUser = user;
-    if (total == 0) return -1;
+    if (total == 0 || (id - pid) > total || (pk == 0 && pu == 0)) return -1;
     return static_cast<int>(100.0 * (1.0 - double(id - pid) / double(total)));
 #else
     return 30; // mock on Linux dev

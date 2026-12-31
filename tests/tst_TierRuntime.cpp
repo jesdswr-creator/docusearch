@@ -45,6 +45,17 @@ private slots:
         QVERIFY(a.totalRAM >= 0);
     }
 
+    void lowMemoryPreviewPolicy() {
+        qputenv("DOCUSEARCH_TEST_PROFILE", "synthetic");
+        qputenv("DOCUSEARCH_TEST_RAM_GB", "4");
+        const auto low = SystemProfiler::detect();
+        qunsetenv("DOCUSEARCH_TEST_RAM_GB");
+        qunsetenv("DOCUSEARCH_TEST_PROFILE");
+        QCOMPARE(low.totalRAM, 4LL * (1LL << 30));
+        QCOMPARE(low.tier, SystemTier::LowEnd);
+        QVERIFY(qBound(1, low.cpuCores - 1, 2) <= 2);
+    }
+
     void semanticSearchAlwaysOnEveryTier() {
         for (auto tier : { SystemTier::LowEnd, SystemTier::MidRange,
                            SystemTier::HighEnd }) {

@@ -263,6 +263,41 @@ private slots:
         QVERIFY(last_.hits.isEmpty());       // and nothing can pair
     }
 
+    void equalPrefixLargeFilesMustDifferBySuffix() {
+        const int chunk = 64 * 1024;
+        const QByteArray prefix(chunk, 'P');
+        for (const auto& pair : {qMakePair(QString("a.pdf"), 'A'),
+                                 qMakePair(QString("b.pdf"), 'B'),
+                                 qMakePair(QString("c.pdf"), 'A')}) {
+            QFile f(dataRoot() + "/" + pair.first);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            for (int i = 0; i < 1024; ++i) QCOMPARE(f.write(prefix), qint64(chunk));
+            QCOMPARE(f.write(QByteArray(1, pair.second)), qint64(1));
+            f.close();
+            QVERIFY(indexFile(pair.first));
+        }
+        ctrl_->start(dbPath_);
+        waitUntil([this] { return finished_; });
+        QCOMPARE(last_.groupCount, 1);
+        QCOMPARE(last_.hits.size(), 2);
+        for (const auto& hit : last_.hits) QVERIFY(hit.filename != QString("b.pdf"));
+        qint64 bytes = 0;
+        int groups = 0;
+        const auto doomed = DuplicateScanController::selectDoomedCopies(
+            last_.hits, last_.groupKeys, &bytes, &groups);
+        QCOMPARE(doomed.size(), 1);
+        QVERIFY(DuplicateScanController::canMoveVerifiedCopy(
+            last_.hits, last_.groupKeys, doomed, doomed.front()));
+        const QString changed = last_.hits[doomed.front()].path;
+        QFile f(changed);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.seek(64LL * 1024 * 1024));
+        QCOMPARE(f.write("X", 1), qint64(1));
+        f.close();
+        QVERIFY(!DuplicateScanController::canMoveVerifiedCopy(
+            last_.hits, last_.groupKeys, doomed, doomed.front()));
+    }
+
     void cancelBeforeStartIsSafeAndStartIsSingleFlight() {
         // Cancel with no job: no crash, no state.
         ctrl_->cancel();

@@ -171,7 +171,8 @@ std::vector<SemanticHit> BgeEmbeddingDb::searchSimilar(
     const std::vector<float>& queryEmbedding,
     int topK,
     float threshold,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel,
+    bool withoutCurrentChunks) {
 
     std::vector<SemanticHit> results;
     if (!m_db) return results;
@@ -186,6 +187,8 @@ std::vector<SemanticHit> BgeEmbeddingDb::searchSimilar(
         "FROM BgeEmbeddings b "
         "LEFT JOIN Files f ON b.file_id = f.id "
         "WHERE b.status = 'completed' AND b.algo_version >= ?1 "
+        "AND (?2=0 OR NOT EXISTS (SELECT 1 FROM EmbeddingChunks c "
+        "WHERE c.file_id=b.file_id AND c.algo_version>=?1 AND c.status='ready')) "
         "LIMIT 50000;";
 
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
@@ -193,6 +196,7 @@ std::vector<SemanticHit> BgeEmbeddingDb::searchSimilar(
         return results;
     }
     sqlite3_bind_int(stmt, 1, kAlgoVersion);
+    sqlite3_bind_int(stmt, 2, withoutCurrentChunks ? 1 : 0);
 
     // v1.7.19: one scratch buffer reused across rows — the old loop
     // heap-allocated a fresh 384-float vector PER ROW (100k allocations

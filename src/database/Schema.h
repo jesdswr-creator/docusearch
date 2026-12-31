@@ -34,7 +34,7 @@ public:
     // detected and re-embedded automatically). similarity_threshold is
     // NOT touched — v1.7.14 moved the AI-noise gate into the engine
     // (HybridSearchEngine::m_additionsThreshold).
-    static constexpr int kLatestSchemaVersion = 4;
+    static constexpr int kLatestSchemaVersion = 5;
 
 private:
     static bool createSchemaV1(Database& db);

@@ -88,8 +88,14 @@ QString sha256OfFile(const QString& path, qint64 maxBytes) {
     QByteArray buf;
     qint64 total = 0;
     for (;;) {
-        buf = f.read(kBuf);
-        if (buf.isEmpty()) break;
+        const qint64 want = maxBytes > 0 ? qMin(kBuf, maxBytes - total) : kBuf;
+        if (want <= 0) break;
+        buf = f.read(want);
+        if (f.error() != QFileDevice::NoError) return {};
+        if (buf.isEmpty()) {
+            if (!f.atEnd()) return {};
+            break;
+        }
         h.addData(buf);
         total += buf.size();
         if (maxBytes > 0 && total >= maxBytes) break;
