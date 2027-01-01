@@ -124,6 +124,13 @@ jobs:
           echo "QtInstallDir=$msvcRoot" >> $env:GITHUB_ENV
           echo "$qtBin" >> $env:GITHUB_PATH
 
+      - name: Build modified compatible Qt SVG library for mandatory replacement test
+        timeout-minutes: 14
+        shell: pwsh
+        run: |
+          & scripts/test-qt-relink.ps1 -QtRoot $env:QtInstallDir -Mode Build -WorkDirectory (Join-Path $env:RUNNER_TEMP 'docu-qt-relink')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Download PDFium SDK (BSD — replaces Poppler)
         shell: pwsh
         run: |
@@ -691,7 +698,7 @@ jobs:
         timeout-minutes: 14
         shell: pwsh
         run: |
-          & scripts/test-qt-relink.ps1 -QtRoot $env:QtInstallDir -AppBin (Resolve-Path 'build/bin/Release').Path
+          & scripts/test-qt-relink.ps1 -QtRoot $env:QtInstallDir -AppBin (Resolve-Path 'build/bin/Release').Path -Mode Verify -WorkDirectory (Join-Path $env:RUNNER_TEMP 'docu-qt-relink')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build isolated portable test artifact

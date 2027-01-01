@@ -4,17 +4,29 @@
 # SDK and a completed isolated Docu-Search release build. No install needed.
 param(
     [Parameter(Mandatory=$true)][string]$QtRoot,
-    [Parameter(Mandatory=$true)][string]$AppBin
+    [string]$AppBin,
+    [ValidateSet("All","Build","Verify")][string]$Mode = "All",
+    [string]$WorkDirectory
 )
 $ErrorActionPreference = 'Stop'
 $QtRoot = (Resolve-Path $QtRoot).Path
-$AppBin = (Resolve-Path $AppBin).Path
-$work = Join-Path ([IO.Path]::GetTempPath()) ("docu-qt-relink-" + [guid]::NewGuid().ToString('N').Substring(0,10))
-$null = New-Item -ItemType Directory $work
+if ($Mode -ne 'Build') {
+    if (!$AppBin) { throw 'AppBin is required for runtime verification' }
+    $AppBin = (Resolve-Path $AppBin).Path
+}
+if ($Mode -ne 'All' -and !$WorkDirectory) { throw 'Split modes require an explicit disposable WorkDirectory' }
+$work = if ($WorkDirectory) { $WorkDirectory } else { Join-Path ([IO.Path]::GetTempPath()) ("docu-qt-relink-" + [guid]::NewGuid().ToString('N').Substring(0,10)) }
+if ($Mode -eq 'Verify') { $work = (Resolve-Path $work).Path }
+else {
+    if (Test-Path -LiteralPath $work) { throw 'Refusing to reuse existing Qt replacement work directory' }
+    $null = New-Item -ItemType Directory $work
+}
+$build = Join-Path $work 'build'
 $p = $null
 $oldProfile = $env:DOCUSEARCH_TEST_PROFILE
 $oldMarker = $env:DOCUSEARCH_QT_RELINK_MARKER
 try {
+    if ($Mode -ne 'Verify') {
     $archive = Join-Path $work "qtsvg.tar.xz"
     # Use a Qt-listed mirror first; retry from the vendor's primary archive.
     # Both endpoints must produce the identical official source digest.
@@ -65,26 +77,27 @@ bool QSvgRenderer::load(const QByteArray &contents)
 '@
     $normalized = $normalized.Replace($anchor,$modification)
     [IO.File]::WriteAllText($renderer,$normalized,[Text.UTF8Encoding]::new($false))
-    $build = Join-Path $work 'build'
     $null = New-Item -ItemType Directory $build
-    Write-Host 'Configuring modified Qt SVG module against matching Qt 6.10.3 SDK.'
-    $configure = Join-Path $QtRoot 'bin/qt-configure-module.bat'
-    if (Test-Path $configure) {
-        Push-Location $build
-        try {
-            & $configure $source -release -nomake tests -nomake examples
-            if ($LASTEXITCODE) { throw 'Qt SVG module configure failed' }
-        } finally { Pop-Location }
-    } else {
-        & cmake -S $source -B $build -G Ninja "-DCMAKE_PREFIX_PATH=$QtRoot" -DCMAKE_BUILD_TYPE=Release -DQT_BUILD_TESTS=OFF -DQT_BUILD_EXAMPLES=OFF
-        if ($LASTEXITCODE) { throw 'Qt SVG CMake configure failed' }
+    Write-Host 'Configuring modified Qt SVG module against matching Qt 6.10.3 SDK with Ninja Release.'
+    & cmake -S $source -B $build -G Ninja "-DCMAKE_PREFIX_PATH=$QtRoot" -DCMAKE_BUILD_TYPE:STRING=Release -DQT_BUILD_TESTS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_EXAMPLES_BY_DEFAULT=OFF
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $build 'CMakeCache.txt')) -or !(Test-Path -LiteralPath (Join-Path $build 'build.ninja'))) {
+        throw 'Qt SVG module CMake configure failed'
     }
+    $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
+    if ($cache -notmatch '(?m)^CMAKE_BUILD_TYPE:STRING=Release?$') { throw 'Qt SVG module is not configured as Release' }
     Write-Host 'Compiling modified Qt SVG module.'
     & cmake --build $build --config Release --parallel 2
     if ($LASTEXITCODE) { throw 'Modified Qt SVG compilation failed' }
+    }
     $built = @(Get-ChildItem -LiteralPath $build -Recurse -File -Filter 'Qt6Svg.dll')
-    if (!$built.Count) { throw 'Modified shared Qt SVG library not found' }
-    $new = $built | Select-Object -First 1
+    if ($built.Count -ne 1) { throw 'Expected exactly one modified shared Qt SVG library' }
+    $new = $built[0]
+    if ($Mode -eq 'Build') {
+        Get-FileHash -LiteralPath $new.FullName -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Set-Content -LiteralPath (Join-Path $work 'built-svg.sha256') -Encoding ascii
+        Write-Host 'Compiled modified shared Qt SVG library; same-job application acceptance remains mandatory.'
+        return
+    }
+    if ($Mode -eq 'Verify' -and (Get-FileHash -LiteralPath $new.FullName).Hash -ne (Get-Content -LiteralPath (Join-Path $work 'built-svg.sha256') -Raw).Trim()) { throw 'Modified Qt build hash mismatch' }
     $oldHash = (Get-FileHash (Join-Path $AppBin 'Qt6Svg.dll')).Hash
     $newHash = (Get-FileHash $new.FullName).Hash
     if ($oldHash -eq $newHash) { throw 'Qt library did not change' }
