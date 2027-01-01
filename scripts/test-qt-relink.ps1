@@ -130,6 +130,13 @@ bool QSvgRenderer::load(const QByteArray &contents)
         }
     }
     if (!$ready) { throw 'Modified Qt was not demonstrably exercised in the responsive application' }
+    # The app's startup reveal safety timer force-shows a hidden MainWindow
+    # after 1200ms. Closing earlier can reopen an otherwise closed window.
+    Start-Sleep -Seconds 5
+    $p.Refresh()
+    if ($p.HasExited -or !$p.Responding -or $p.MainWindowHandle -eq 0 -or $p.MainWindowTitle -notmatch 'Docu-Search Preview 1\.8\.1 RC') {
+        throw 'Modified Qt app did not retain a responsive actual main window after startup settled'
+    }
     $marker = Get-Content -LiteralPath $env:DOCUSEARCH_QT_RELINK_MARKER -Raw
     if (!$marker.Contains('Docu-Search: modified Qt SVG loaded')) { throw 'Modified-library execution marker not found' }
     $loaded = @($p.Modules | Where-Object { $_.ModuleName -ieq 'Qt6Svg.dll' })
@@ -138,7 +145,12 @@ bool QSvgRenderer::load(const QByteArray &contents)
     Write-Host "Verified same application binary loading user-modified shared Qt SVG: original=$oldHash modified=$newHash"
     Write-Host "Responsive actual main window '$($p.MainWindowTitle)' and modification execution marker verified; no vendor certificate or Store entitlement."
     if (!$p.CloseMainWindow()) { throw 'Modified Qt main window could not close' }
-    if (!$p.WaitForExit(30000)) { throw 'Modified Qt app did not close normally within 30 seconds' }
+    if (!$p.WaitForExit(30000)) {
+        $p.Refresh()
+        Write-Host "Close timeout: title='$($p.MainWindowTitle)', responding=$($p.Responding), handle=$($p.MainWindowHandle)"
+        Get-ChildItem -LiteralPath (Join-Path $profile 'data/logs') -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 20 }
+        throw 'Modified Qt app did not close normally within 30 seconds'
+    }
     if ($p.ExitCode -ne 0) { throw "Modified Qt app unexpected exit code $($p.ExitCode)" }
     Write-Host 'Modified Qt app closed normally with exit code 0.'
     if ((Get-FileHash (Join-Path $AppBin 'Qt6Svg.dll')).Hash -ne $oldHash) { throw 'Original Qt library changed' }
