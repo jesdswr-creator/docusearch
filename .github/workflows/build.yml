@@ -1,18 +1,22 @@
-name: Build DocuSearch
+name: Docu-Search Windows validation and portable build
 
 on:
   push:
     branches:
       - main
       - master
-      - preview/low-memory-repair
-    tags:
-      - 'v*'
   pull_request:
     branches:
       - main
       - master
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docusearch-validated-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   # Qt 6.11.x is listed by aqtinstall but the mirror doesn't have the
@@ -25,14 +29,8 @@ env:
 jobs:
   build-windows:
     name: Build on Windows Server 2022
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'pull_request'
     runs-on: windows-2022
-    # Need contents:write for ci-logs branch, id-token:write + attestations:write
-    # for GitHub build provenance attestation (artifact signing).
-    permissions:
-      contents: write
-      actions: read
-      id-token: write
-      attestations: write
     # Bumped from 120 to 240 minutes when the GPL Poppler port was used;
     # kept at 240 for the Qt6 + vcpkg + test matrix (PDFium replaced Poppler)
     # that takes ~20-30 min to compile from source on first run
@@ -40,8 +38,23 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v5
+      - name: Checkout exact public source without submodule traversal
+        shell: pwsh
+        run: |
+          # The legacy repository has an unused gitlink without .gitmodules.
+          # Checkout action's auth cleanup iterates it and fails; anonymous
+          # public fetch needs neither auth nor any submodule operation.
+          git init .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git remote add origin https://github.com/jesdswr-creator/docusearch.git
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:GITHUB_SHA) { throw "Unexpected source commit $actual" }
+          Write-Host "Exact authorized public source checked out: $actual"
 
       - name: Set up MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -52,6 +65,16 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Strict cheap source gates before native compilation
+        shell: pwsh
+        run: |
+          if ($env:VCToolsVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Missing exact compiler toolset provenance' }
+          ('VCToolsVersion=' + $env:VCToolsVersion) | Tee-Object -FilePath source-checks.log -Append
+          foreach ($test in @('tst_ReleaseVersion.py','tst_BrandingAudit.py','tst_SettingsWiring.py','tst_StorePackaging.py')) {
+            python "tests/$test" 2>&1 | Tee-Object -FilePath source-checks.log -Append
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Install Qt via aqtinstall
         shell: pwsh
@@ -110,7 +133,7 @@ jobs:
           # Used BOTH for building (headers + import lib) and bundling (pdfium.dll).
           $ErrorActionPreference = 'Stop'
           $pdfiumRoot = "C:\pdfium"
-          $url = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
+          $url = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8044/pdfium-win-x64.tgz"
           Write-Host "Downloading PDFium ..."
           $ProgressPreference = 'SilentlyContinue'
           $tgz = "$env:TEMP\pdfium.tgz"
@@ -216,27 +239,8 @@ jobs:
           }
           exit 0
 
-      - name: Install WiX v4 (pinned to avoid v7 OSMF EULA)
-        shell: pwsh
-        run: |
-          # Pin to WiX v4.0.5 — WiX v7 requires accepting the OSMF EULA
-          # which fails non-interactively on CI. v4 has no such restriction.
-          dotnet tool install -g wix --version 4.0.5
-          echo "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
-          # Pre-fetch the UI extension so wix build can resolve it offline
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add WixToolset.UI.wixext/4.0.5
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
-
-      # NOTE: vcpkg dependencies (sqlite3, zlib)
-      # are installed automatically by CMake via the vcpkg manifest (vcpkg.json)
-      # when we configure with -DCMAKE_TOOLCHAIN_FILE=vcpkg.cmake. No need for
-      # a separate `vcpkg install` step. OCR is handled by Windows.Media.Ocr
-      # (the official WinRT API built into Windows 10 1809+ — no third-party
-      # dependency, no redistributed DLLs, no licensing risk for commercial use).
-
       - name: Download ONNX Runtime (for build + bundle)
         shell: pwsh
-        continue-on-error: true
         run: |
           # Download pre-built ONNX Runtime (CPU, x64) from Microsoft's GitHub
           # release. We use it BOTH for building (headers + .lib) AND for
@@ -267,8 +271,7 @@ jobs:
             # Export the path for the next CMake configure step.
             echo "ONNXRUNTIME_ROOT=$ortRoot" >> $env:GITHUB_ENV
           } catch {
-            Write-Host "WARNING: Failed to download ONNX Runtime: $($_.Exception.Message)"
-            Write-Host "  Semantic search will be unavailable in this build."
+            throw "ONNX Runtime download failed: $($_.Exception.Message)"
           }
 
       - name: Configure CMake (this also installs vcpkg deps from vcpkg.json)
@@ -379,76 +382,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Push build log to ci-logs branch on failure
-        if: failure() && github.ref != 'refs/heads/preview/low-memory-repair'
+      - name: Build all configured native regression targets
         shell: pwsh
         run: |
-          git config --global user.email "ci@docusearch.local"
-          git config --global user.name "CI Bot"
-          $sha = ${env:GITHUB_SHA}.Substring(0,7)
-          New-Item -ItemType Directory -Force -Path "logs/$sha" | Out-Null
-          if (Test-Path build-output.log) {
-            Copy-Item build-output.log "logs/$sha/build-output.log" -Force
-          }
-          if (Test-Path configure-output.log) {
-            Copy-Item configure-output.log "logs/$sha/configure-output.log" -Force
-          }
-          if (-not (Test-Path "logs/$sha/build-output.log") -and -not (Test-Path "logs/$sha/configure-output.log")) {
-            Write-Host "No log files found"; exit 0
-          }
-          git checkout --orphan ci-logs 2>$null
-          git rm -r --cached . 2>$null
-          git add "logs/$sha/*.log"
-          git commit -m "Add build logs for failed run $sha"
-          git push origin ci-logs --force 2>&1 | Write-Host
-
-      - name: Build preview regression tests
-        if: github.ref == 'refs/heads/preview/low-memory-repair'
-        shell: pwsh
-        run: |
-          cmake --build build --config Release --parallel 1 --target tst_SchemaMigration tst_DuplicateScan tst_TierRuntime tst_Wiring
-      - name: Run unit tests
-        if: github.ref == 'refs/heads/preview/low-memory-repair'
-        shell: pwsh
-        run: |
-          # Run all configured tests. Continue on error so the build still
-          # produces artifacts even if a non-critical test fails.
-          # Verbose output makes failures easier to debug.
-          ctest --test-dir build --output-on-failure -C Release --timeout 300 -R "tst_(SchemaMigration|DuplicateScan|TierRuntime|Wiring)"
-        continue-on-error: false
-
-      - name: Verify build output (smoke test)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          # Quick sanity check: verify the built DocuSearch.exe and
-          # docusearch_ocr_helper.exe exist and are runnable.
-          $ds = "build\bin\Release\DocuSearch.exe"
-          $helper = "build\bin\Release\docusearch_ocr_helper.exe"
-          if (Test-Path $ds) {
-            $size = (Get-Item $ds).Length
-            Write-Host "OK: DocuSearch.exe ($('{0:N1}' -f ($size/1MB)) MB)"
-          } else {
-            Write-Host "FAIL: DocuSearch.exe not found"
-          }
-          if (Test-Path $helper) {
-            $size = (Get-Item $helper).Length
-            Write-Host "OK: docusearch_ocr_helper.exe ($('{0:N1}' -f ($size/1KB)) KB)"
-            & $helper 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "OK: helper exits non-zero with no args (expected)"
-            } else {
-              Write-Host "WARN: helper exited 0 with no args (unexpected)"
-            }
-          } else {
-            Write-Host "FAIL: docusearch_ocr_helper.exe not found"
-          }
+          cmake --build build --config Release --parallel 2 2>&1 | Tee-Object -FilePath native-test-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Bundle Qt DLLs (windeployqt) + PDFium DLL
         shell: pwsh
         run: |
           $wdq = Join-Path $env:QtInstallDir "bin\windeployqt.exe"
           & $wdq --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-quick-import --compiler-runtime build\bin\Release\DocuSearch.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           # CRITICAL: windeployqt doesn't detect Qt6Sql dependency because
           # QSqlDatabase is loaded dynamically. We must add it manually.
           $qtBin = Join-Path $env:QtInstallDir "bin"
@@ -474,43 +419,54 @@ jobs:
             Copy-Item $pdfiumDll.FullName "build\bin\Release\pdfium.dll" -Force
             Write-Host ("Bundled pdfium.dll ({0} MB)" -f [math]::Round($pdfiumDll.Length/1MB,1))
           } else {
-            Write-Host "WARNING: pdfium.dll not found under $env:PDFIUM_ROOT - PDF preview/extraction will not work!"
+            throw "PDFium DLL missing"
           }
 
-      - name: Copy OCR helper exe
+      - name: Verify Release OCR helper executable already in output
         shell: pwsh
-        continue-on-error: true
         run: |
-          # Copy the Windows.Media.Ocr helper exe to the release folder.
-          # The helper uses C++/WinRT to call Windows.Media.Ocr.OcrEngine —
-          # the same OCR engine that powers Windows Search and the Snipping
-          # Tool. No DLLs to bundle, no install scripts to run. The only
-          # prerequisite is at least one OCR language pack (which ships with
-          # most consumer Windows installs).
-          $helperExe = Get-ChildItem -Path "build" -Filter "docusearch_ocr_helper.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($helperExe) {
-            Copy-Item $helperExe.FullName "build\bin\Release\docusearch_ocr_helper.exe" -Force
-            Write-Host "Copied docusearch_ocr_helper.exe from $($helperExe.FullName)"
-          } else {
-            # Try common build output paths
-            $paths = @(
-              "build\Release\docusearch_ocr_helper.exe",
-              "build\Debug\docusearch_ocr_helper.exe",
-              "build\bin\Release\docusearch_ocr_helper.exe",
-              "build\bin\Debug\docusearch_ocr_helper.exe"
-            )
-            $found = $false
-            foreach ($p in $paths) {
-              if (Test-Path $p) {
-                Copy-Item $p "build\bin\Release\docusearch_ocr_helper.exe" -Force
-                Write-Host "Copied from $p"
-                $found = $true
-                break
-              }
-            }
-            if (-not $found) {
-              Write-Host "WARNING: docusearch_ocr_helper.exe not found — OCR will be unavailable"
-            }
+          # CMake sets the common bin/Release output for both executables.
+          # Never copy the same output onto itself, and never accept Debug.
+          $helper = "build\bin\Release\docusearch_ocr_helper.exe"
+          if (!(Test-Path $helper -PathType Leaf) -or (Get-Item $helper).Length -le 0) { throw "Release OCR helper missing" }
+          Get-FileHash $helper -Algorithm SHA256 | Format-List
+          Write-Host "Release OCR helper present; native helper tests will exercise it."
+
+      - name: Strict native regression gate
+        shell: pwsh
+        run: |
+          $env:PATH = (Resolve-Path "build\bin\Release").Path + ";" + (Resolve-Path "build\vcpkg_installed\x64-windows\bin").Path + ";" + $env:QtInstallDir + "\bin;" + $env:PATH
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_PLUGIN_PATH = "$env:QtInstallDir\plugins"
+          $list = ctest --test-dir build -C Release -N | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $list
+          if ($list -notmatch "Total Tests: 28\b") { throw "Expected exactly 28 native suites" }
+          foreach ($name in @('SchemaMigration','DuplicateScan','TierRuntime','Wiring','ScanPipeline','BackupManager','SqliteAtomicCopy','IndexReset','MetadataLayout','QueryParser','FileRepository','OcrHelper','ExtractorFuzz','OcrTransferPolicy','BackgroundWorkloadStandalone','AiStatusPresentation','WelcomePolicy','WelcomeSettings','DuplicateSelectionClear','DuplicateProgressDialog','FileWatcher')) {
+            if ($list -notmatch "tst_$name\b") { throw "Required native suite missing: tst_$name" }
+          }
+          ctest --test-dir build -C Release --verbose --output-on-failure --no-tests=error --timeout 300 -j1 2>&1 | Tee-Object -FilePath native-test-results.log
+          $testExit=$LASTEXITCODE
+          $caseLogs=@(Get-ChildItem 'build/tests' -Filter 'tst_*.txt' -File)
+          if (!$caseLogs.Count) { throw 'Explicit QtTest case diagnostics missing' }
+          foreach ($log in $caseLogs) {
+            Write-Host "=== $($log.Name) ==="
+            Get-Content $log.FullName | Write-Host
+          }
+          if ($testExit -ne 0) { exit $testExit }
+          $skips=@($caseLogs | Select-String -Pattern '^SKIP\s*:')
+          if ($skips.Count -gt 0) { throw "Native case skipped: $($skips.Line -join '; ')" }
+          Copy-Item build/tests/tst_MetadataLayout.txt build/tests/tst_MetadataLayout-base.txt -Force
+          Copy-Item build/tests/tst_WelcomeSettings.txt build/tests/tst_WelcomeSettings-base.txt -Force
+          foreach ($scale in @('1.25','1.5')) {
+            $env:QT_SCALE_FACTOR = $scale
+            ctest --test-dir build -C Release -R '^(tst_MetadataLayout|tst_WelcomeSettings)$' --no-tests=error --output-on-failure --timeout 300 2>&1 | Tee-Object -FilePath native-test-results.log -Append
+            $dpiExit=$LASTEXITCODE
+            Copy-Item build/tests/tst_MetadataLayout.txt "build/tests/tst_MetadataLayout-DPI-$scale.txt" -Force
+            Get-Content "build/tests/tst_MetadataLayout-DPI-$scale.txt" | Write-Host
+            Copy-Item build/tests/tst_WelcomeSettings.txt "build/tests/tst_WelcomeSettings-DPI-$scale.txt" -Force
+            Get-Content "build/tests/tst_WelcomeSettings-DPI-$scale.txt" | Write-Host
+            if ($dpiExit -ne 0) { exit $dpiExit }
           }
 
       - name: Bundle help docs + licensing info
@@ -636,7 +592,6 @@ jobs:
 
       - name: Bundle ONNX Runtime DLL with app
         shell: pwsh
-        continue-on-error: true
         run: |
           # Copy onnxruntime.dll (already downloaded earlier for the build)
           # into the release folder so semantic search works out of the box.
@@ -647,8 +602,7 @@ jobs:
             $size = (Get-Item "$dst\onnxruntime.dll").Length
             Write-Host "Bundled onnxruntime.dll ($('{0:N1}' -f ($size/1MB)) MB)"
           } else {
-            Write-Host "WARNING: onnxruntime.dll not found at $src"
-            Write-Host "  Semantic search will be unavailable in this build."
+            throw "ONNX Runtime DLL absent: $src"
           }
 
       - name: Read app version from CMakeLists.txt
@@ -668,282 +622,94 @@ jobs:
           "APP_VERSION_MSI=$ver.0" >> $env:GITHUB_ENV
           Write-Host "App version: $ver (MSI ProductVersion: $ver.0)"
 
-      - name: Build portable ZIP
+      - name: Verify bundled binaries and isolated app startup
         shell: pwsh
         run: |
-          # Create a portable ZIP directly from the windeployqt output.
-          # This is simpler than MSI/MSIX and works on any Windows 10/11 PC
-          # without installation - just unzip and double-click DocuSearch.exe.
-          $portableZip = Join-Path (Get-Location) "dist\DocuSearch-$env:APP_VERSION-portable.zip"
-          $distDir = Split-Path $portableZip -Parent
-          if (-not (Test-Path $distDir)) { New-Item -ItemType Directory -Path $distDir | Out-Null }
-          if (Test-Path $portableZip) { Remove-Item $portableZip -Force }
-          # Stage files - exclude tst_*.exe test binaries AND
-          # vc_redist.x64.exe (24 MB) which windeployqt bundles but
-          # is unnecessary because we statically link the VC runtime
-          # via /MT. Including it wastes 24 MB in every download.
-          $stagingDir = "build\portable-staging"
-          if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
-          New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
-          Get-ChildItem -Path "build\bin\Release" | Where-Object {
-              $_.Name -notlike "tst_*" -and
-              $_.Name -notlike "vc_redist*" -and
-              $_.Name -notlike "vcredist*"
-          } | Copy-Item -Destination $stagingDir -Recurse -Force
-          # Also remove vc_redist from the main build dir so the MSI
-          # harvest doesn't include it either.
-          Get-ChildItem -Path "build\bin\Release" -Filter "vc_redist*" | Remove-Item -Force -ErrorAction SilentlyContinue
-          Get-ChildItem -Path "build\bin\Release" -Filter "vcredist*" | Remove-Item -Force -ErrorAction SilentlyContinue
-
-          # VERIFY: BGE model is present before zipping
-          $modelPath = "build\bin\Release\models\bge-small-en-v1.5\model.onnx"
-          if (-not (Test-Path $modelPath)) {
-            throw "BGE model.onnx not found — cannot build portable ZIP without it"
+          $bin = (Resolve-Path 'build\bin\Release').Path
+          foreach ($name in @('DocuSearch.exe','docusearch_ocr_helper.exe','Qt6Core.dll','Qt6Widgets.dll','pdfium.dll','onnxruntime.dll','models\bge-small-en-v1.5\model.onnx','models\bge-small-en-v1.5\vocab.txt','platforms\qwindows.dll')) {
+            if (!(Test-Path (Join-Path $bin $name))) { throw "Missing bundle dependency: $name" }
           }
-          $modelSize = (Get-Item $modelPath).Length
-          if ($modelSize -lt 40MB) {
-            throw "BGE model.onnx is too small ($modelSize bytes) — cannot build portable ZIP"
-          }
-          Write-Host "Verified: BGE model.onnx present ($('{0:N1}' -f ($modelSize/1MB)) MB)"
-
-          # VERIFY: onnxruntime.dll is present
-          $ortPath = "build\bin\Release\onnxruntime.dll"
-          if (-not (Test-Path $ortPath)) {
-            throw "onnxruntime.dll not found — semantic search won't work without it"
-          }
-          Write-Host "Verified: onnxruntime.dll present"
-
-          Compress-Archive -Path "$stagingDir\*" -DestinationPath $portableZip -CompressionLevel Optimal
-          Write-Host "Created portable ZIP: $portableZip"
-
-          # VERIFY: list what's in the staging dir + check model is there
-          Write-Host "=== Staging directory contents ==="
-          Get-ChildItem $stagingDir -Recurse | ForEach-Object {
-            $rel = $_.FullName.Substring($stagingDir.Length)
-            Write-Host "  $rel"
-          }
-          Write-Host "=== End staging contents ==="
-
-          # VERIFY: check the model is actually in the ZIP
-          $modelInStaging = Join-Path $stagingDir "models\bge-small-en-v1.5\model.onnx"
-          if (Test-Path $modelInStaging) {
-            $msize = (Get-Item $modelInStaging).Length
-            Write-Host "VERIFIED: model.onnx is in staging dir ($('{0:N1}' -f ($msize/1MB)) MB)"
-          } else {
-            throw "model.onnx NOT in staging dir — portable ZIP will be missing the BGE model"
-          }
-
-      - name: Harvest build output (generate DocuSearch.Harvest.wxs)
-        shell: pwsh
-        run: |
-          # Generate a WiX v4 fragment file enumerating every file in
-          # build\bin\Release (Qt DLLs, plugins, themes) so the MSI
-          # bundles them. We do this in PowerShell rather than
-          # `wix heat dir` because in WiX v4.0.5 heat is not a built-in
-          # subcommand of the wix CLI (it requires installing the
-          # WixToolset.Heat.wixext extension separately, adding CI flakiness).
-          & pwsh -File scripts\generate-harvest.ps1
-          if (-not (Test-Path "installer\DocuSearch.Harvest.wxs")) {
-            throw "Harvest file was not generated"
-          }
-
-      - name: Build MSI installer (WiX v4)
-        shell: pwsh
-        run: |
-          $env:Path += ";$env:USERPROFILE\.dotnet\tools"
-          $wxsMain = "installer\DocuSearch.wxs"
-          $wxsHarvest = "installer\DocuSearch.Harvest.wxs"
-          $msiOut = Join-Path (Get-Location) "dist\DocuSearch-Setup-$env:APP_VERSION.msi"
-          if (-not (Test-Path "dist")) { New-Item -ItemType Directory -Path "dist" | Out-Null }
-          # Build MSI: pass both the main wxs and the harvested wxs as inputs.
-          # -ext WixToolset.UI.wixext enables <ui:WixUI> for the install wizard.
-          # -platform x64 forces 64-bit MSI so it installs to
-          # C:\Program Files (not Program Files (x86)).
-          & wix build $wxsMain $wxsHarvest -o $msiOut `
-            -d "BuildOutputDir=build\bin\Release" `
-            -d "ProductVersion=$env:APP_VERSION_MSI" `
-            -ext WixToolset.UI.wixext `
-            -platform x64
-          if (-not (Test-Path $msiOut)) { throw "MSI was not produced at $msiOut" }
-          Write-Host "=== MSI created: $msiOut ==="
-          Get-Item $msiOut | Format-List Name, Length, LastWriteTime
-
-          # VERIFY: check that the harvest file includes the BGE model
-          $harvestContent = Get-Content $wxsHarvest -Raw
-          if ($harvestContent -notmatch "model\.onnx") {
-            Write-Host "WARNING: model.onnx not found in harvest file — MSI will be missing the BGE model!"
-            Write-Host "Harvest file content (first 2000 chars):"
-            Write-Host $harvestContent.Substring(0, [Math]::Min(2000, $harvestContent.Length))
-            throw "BGE model not in MSI harvest — semantic search won't work after install"
-          } else {
-            Write-Host "VERIFIED: model.onnx is in the MSI harvest file"
-          }
-          if ($harvestContent -notmatch "onnxruntime\.dll") {
-            Write-Host "WARNING: onnxruntime.dll not found in harvest file — MSI will be missing ONNX Runtime!"
-            throw "onnxruntime.dll not in MSI harvest — semantic search won't work after install"
-          } else {
-            Write-Host "VERIFIED: onnxruntime.dll is in the MSI harvest file"
-          }
-
-      - name: Sign executables + MSI (self-signed Authenticode)
-        shell: pwsh
-        run: |
-          # ── Create a self-signed code signing certificate ──────────────
-          # This provides:
-          #   • Publisher name "DocuSearch" in the UAC dialog (instead of
-          #     "Unknown publisher")
-          #   • Tamper protection (any modification breaks the signature)
-          #   • Authenticode signature (some AV scanners treat signed exes
-          #     more favorably)
-          #
-          # It does NOT bypass Windows SmartScreen — that requires a paid
-          # EV certificate from a trusted CA (DigiCert, SSL.com, etc.).
-          # Users will still see a "Windows protected your PC" warning on
-          # first launch, but can click "More info → Run anyway" to proceed.
-          #
-          # For production distribution, replace this self-signed cert with
-          # a real OV/EV code signing certificate stored as a GitHub secret.
-          # ----------------------------------------------------------------
-
-          $certSubject = "CN=DocuSearch, O=DocuSearch, C=US"
-          $certPath = Join-Path $env:RUNNER_TEMP "docusearch_cert.pfx"
-          $certPwd = "DocuSearch$(Get-Date -Format 'yyyy')!"
-
-          Write-Host "=== Creating self-signed code signing certificate ==="
-          $cert = New-SelfSignedCertificate `
-            -Type CodeSigningCert `
-            -Subject $certSubject `
-            -KeyUsage DigitalSignature `
-            -FriendlyName "DocuSearch Code Signing" `
-            -CertStoreLocation "Cert:\CurrentUser\My" `
-            -KeyAlgorithm RSA `
-            -KeyLength 4096 `
-            -HashAlgorithm SHA256 `
-            -NotAfter (Get-Date).AddYears(3)
-
-          # Export to PFX for signtool
-          $certPwdSecure = ConvertTo-SecureString -String $certPwd -Force -AsPlainText
-          Export-PfxCertificate -Cert $cert -FilePath $certPath -Password $certPwdSecure | Out-Null
-          Write-Host "Certificate exported to: $certPath"
-
-          # ── Find signtool.exe (ships with Windows SDK) ─────────────────
-          $signtool = $null
-          $sdkPaths = @(
-            "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\signtool.exe",
-            "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22000.0\x64\signtool.exe",
-            "C:\Program Files (x86)\Windows Kits\10\bin\10.0.19041.0\x64\signtool.exe"
-          )
-          foreach ($p in $sdkPaths) {
-            if (Test-Path $p) { $signtool = $p; break }
-          }
-          # Fallback: search for any signtool
-          if (-not $signtool) {
-            $found = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) { $signtool = $found.FullName }
-          }
-          if (-not $signtool) {
-            Write-Host "WARNING: signtool.exe not found — skipping signing."
-            return
-          }
-          Write-Host "Using signtool: $signtool"
-
-          # ── Sign all .exe files in the build output ────────────────────
-          $exeDir = "build\bin\Release"
-          $exes = Get-ChildItem $exeDir -Filter "*.exe" -ErrorAction SilentlyContinue
-          foreach ($exe in $exes) {
-            Write-Host "Signing: $($exe.Name)"
-            & $signtool sign /f $certPath /p $certPwd `
-              /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-              $exe.FullName 2>&1 | ForEach-Object { Write-Host $_ }
-          }
-
-          # ── Sign the MSI installer ─────────────────────────────────────
-          $msi = "dist\DocuSearch-Setup-$env:APP_VERSION.msi"
-          if (Test-Path $msi) {
-            Write-Host "Signing: $msi"
-            & $signtool sign /f $certPath /p $certPwd `
-              /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-              $msi 2>&1 | ForEach-Object { Write-Host $_ }
-          }
-
-          # ── Verify signatures ──────────────────────────────────────────
-          # NOTE: signtool verify /pa will FAIL for self-signed certs because
-          # the root CA isn't in the Windows trusted root store. This is
-          # EXPECTED — the signing itself succeeded (each exe printed
-          # "Successfully signed"). We just log the verify results without
-          # failing the build.
-          Write-Host "`n=== Signature verification (informational only) ==="
-          Write-Host "NOTE: 'not trusted by the trust provider' is EXPECTED for self-signed certs."
-          Write-Host "The exes ARE signed — Windows will show 'DocuSearch' as the publisher."
-          foreach ($exe in $exes) {
-            $result = & $signtool verify /pa $exe.FullName 2>&1
-            if ($LASTEXITCODE -eq 0) {
-              Write-Host "  OK: $($exe.Name)"
-            } else {
-              Write-Host "  SELF-SIGNED: $($exe.Name) (signed, but untrusted root — expected)"
+          $exe = Join-Path $bin 'DocuSearch.exe'
+          if ((Get-Item $exe).VersionInfo.FileVersion -ne '1.8.0.0') { throw 'Wrong executable version' }
+          $testProfile = Join-Path $env:RUNNER_TEMP ('docusearch-rc-smoke-'+$env:GITHUB_RUN_ID)
+          New-Item -ItemType Directory -Path $testProfile -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $testProfile '.docusearch-acceptance-profile'),'DocuSearch isolated profile v1',[Text.UTF8Encoding]::new($false))
+          $settings = Join-Path $testProfile 'settings\DocuSearch'
+          New-Item -ItemType Directory -Path $settings -Force | Out-Null
+          [IO.File]::WriteAllText((Join-Path $settings 'DocuSearch.ini'),"[General]`nwelcomeDone=true`nmonitorFileChanges=false`ncloseConfirmAsk=false`n",[Text.UTF8Encoding]::new($false))
+          $env:DOCUSEARCH_TEST_PROFILE = $testProfile
+          Get-ChildItem (Resolve-Path "build\vcpkg_installed\x64-windows\bin").Path -Filter "*.dll" | Copy-Item -Destination $bin -Force
+          $p = Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
+          try {
+            $ready=$false
+            for ($i=0;$i -lt 90;$i++) {
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+              if ($p.HasExited) { throw "Application exited before a visible window: $($p.ExitCode)" }
+              if ($p.MainWindowTitle -match 'Docu-Search Preview 1.8.0 RC' -and $p.MainWindowHandle -ne 0) { $ready=$true; break }
             }
+            if (!$ready) { throw 'No distinct RC main window within 90s' }
+            Write-Host "Isolated RC main window appeared: $($p.MainWindowTitle)"
+            if (!$p.CloseMainWindow()) { throw 'Main window could not close' }
+            if (!$p.WaitForExit(30000)) { throw 'Application failed to close gracefully' }
+            if ($p.ExitCode -ne 0) { throw "Unexpected exit code $($p.ExitCode)" }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id -Force } # disposable hosted runner test only
+            Remove-Item Env:DOCUSEARCH_TEST_PROFILE -ErrorAction SilentlyContinue
           }
-          if (Test-Path $msi) {
-            $result = & $signtool verify /pa $msi 2>&1
-            if ($LASTEXITCODE -eq 0) {
-              Write-Host "  OK: MSI"
-            } else {
-              Write-Host "  SELF-SIGNED: MSI (signed, but untrusted root — expected)"
-            }
-          }
-          Write-Host "`n=== All executables + MSI signed successfully ==="
 
-          # Clean up the certificate from the store
-          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
-          Remove-Item $certPath -ErrorAction SilentlyContinue
+      - name: Build isolated portable test artifact
+        shell: pwsh
+        run: |
+          $bin = (Resolve-Path 'build\bin\Release').Path
+          $staging = Join-Path (Get-Location) 'build\portable-staging'
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Get-ChildItem $bin | Where-Object { $_.Name -notlike 'tst_*' } | Copy-Item -Destination $staging -Recurse -Force
+          # Keep application-local runtime DLLs; include redistributable as optional dependency.
+          $runtime = (Resolve-Path 'build\vcpkg_installed\x64-windows\bin').Path
+          Get-ChildItem $runtime -Filter '*.dll' | Copy-Item -Destination $staging -Force
+          $launcher = @'
+          @echo off
+          setlocal
+          set "DOCUSEARCH_TEST_PROFILE=%~dp0RC_TEST_PROFILE"
+          rem The app creates a marker only for a fresh empty profile.
+          rem Never mark an arbitrary existing directory automatically.
+          pushd "%~dp0"
+          start "" "%~dp0DocuSearch.exe"
+          popd
+          '@
+          [IO.File]::WriteAllText((Join-Path $staging 'Launch-1.8.0-RC.cmd'),$launcher,[Text.ASCIIEncoding]::new())
+          @('UNSIGNED preview test artifact; not a Store release.','Extract to a new writable test directory. Use Launch-1.8.0-RC.cmd; do not run DocuSearch.exe directly.','Do not add private documents unless you authorize local indexing. No production profile or MSIX installation is used.','CI cannot establish physical 4GB performance, GUI interaction completeness or Store upgrade safety.') | Set-Content (Join-Path $staging 'PREVIEW-READ-ME.txt')
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $zip = "dist/DocuSearch-1.8.0-RC-$($env:GITHUB_SHA.Substring(0,7))-portable-test.zip"
+          $unexpected = Get-ChildItem $staging -Recurse -File | Where-Object { $_.Name -match '\.(db|sqlite|sqlite3)(-wal|-shm)?$|\.pfx$|\.pem$|^docusearch\.ini$|^\.docusearch-acceptance-profile$' }
+          if ($unexpected) { throw ('Unexpected private-state-looking file in staging: '+($unexpected.Name -join ', ')) }
+          Compress-Archive -Path "$staging\*" -DestinationPath $zip -CompressionLevel Optimal
+          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip(); assert bad is None,bad; names={name.replace(chr(92),'/') for name in z.namelist()}; required={'DocuSearch.exe','docusearch_ocr_helper.exe','Launch-1.8.0-RC.cmd','pdfium.dll','onnxruntime.dll','models/bge-small-en-v1.5/model.onnx','models/bge-small-en-v1.5/vocab.txt'}; assert required<=names,required-names; print('ZIP CRC and required entries verified')" $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-File 'dist/sha256.txt'
+          Get-FileHash (Join-Path $staging 'DocuSearch.exe'),(Join-Path $staging 'docusearch_ocr_helper.exe') -Algorithm SHA256 | Format-List | Out-File 'dist/sha256.txt' -Append
 
-          # Reset $LASTEXITCODE — signtool verify returns non-zero for
-          # self-signed certs (untrusted root), which would fail the step
-          # even though signing succeeded.
-          $global:LASTEXITCODE = 0
-
-      - name: Upload portable ZIP (the main deliverable)
+      - name: Upload portable candidate only after all gates pass
         uses: actions/upload-artifact@v5
         with:
-          name: DocuSearch-portable
-          path: dist/DocuSearch-*-portable.zip
+          name: DocuSearch-1.8.0-RC-portable-test
+          path: dist/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
 
-      - name: Upload MSI installer
+      - name: Upload test and build diagnostics
+        if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: DocuSearch-Setup-msi
-          path: dist/DocuSearch-Setup-*.msi
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload bare exe folder (debugging)
-        uses: actions/upload-artifact@v5
-        with:
-          name: DocuSearch-bin
-          path: build/bin/Release/
+          name: DocuSearch-1.8.0-RC-diagnostics
+          path: |
+            source-checks.log
+            configure-output.log
+            build-output.log
+            native-test-build.log
+            native-test-results.log
+            build/Testing/Temporary/LastTest.log
+            build/tests/tst_*.txt
           if-no-files-found: warn
-          retention-days: 7
-
-      # ── GitHub build provenance attestation ──────────────────────────
-      # Uses GitHub's OIDC token to create a signed attestation that the
-      # portable ZIP + MSI were built by this workflow run. This is
-      # GitHub's native "signing facility" — it doesn't require a paid
-      # code signing certificate. Users can verify with:
-      #   gh attestation verify <file> --owner jesdswr-creator
-      # The attestation is stored in GitHub's Rekor (Sigstore) log and
-      # links the artifact to the exact workflow run that built it.
-      - name: Attest build provenance (portable ZIP)
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-name: DocuSearch-portable.zip
-          subject-digest: sha256:${{ hashFiles('dist/DocuSearch-*-portable.zip') }}
-          push-to-registry: false
-
-      - name: Attest build provenance (MSI installer)
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-name: DocuSearch-Setup.msi
-          subject-digest: sha256:${{ hashFiles('dist/DocuSearch-Setup-*.msi') }}
-          push-to-registry: false
+          retention-days: 14
