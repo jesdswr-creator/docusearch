@@ -9,6 +9,7 @@ param(
     [string]$WorkDirectory
 )
 $ErrorActionPreference = 'Stop'
+$nl = [string][char]10
 $QtRoot = (Resolve-Path $QtRoot).Path
 if ($Mode -ne 'Build') {
     if (!$AppBin) { throw 'AppBin is required for runtime verification' }
@@ -58,7 +59,6 @@ try {
     $source = Join-Path $work 'qtsvg-everywhere-src-6.10.3'
     $renderer = Join-Path $source 'src/svg/qsvgrenderer.cpp'
     $text = [IO.File]::ReadAllText($renderer)
-    $nl = [string][char]10
     $anchor = 'bool QSvgRenderer::load(const QByteArray &contents)' + $nl + '{'
     $normalized = $text.Replace(([string][char]13+$nl),$nl)
     if (!$normalized.Contains($anchor)) { throw 'Unexpected Qt SVG source; no modification applied' }
@@ -114,7 +114,12 @@ bool QSvgRenderer::load(const QByteArray &contents)
     [IO.File]::WriteAllText((Join-Path $profile '.docusearch-acceptance-profile'),'DocuSearch isolated profile v1',[Text.UTF8Encoding]::new($false))
     $settings = Join-Path $profile 'settings/DocuSearch'
     $null = New-Item -ItemType Directory -Path $settings -Force
-    [IO.File]::WriteAllText((Join-Path $settings 'DocuSearch.ini'),("[General]"+$nl+"welcomeDone=true"+$nl+"monitorFileChanges=false"+$nl+"closeConfirmAsk=false"+$nl),[Text.UTF8Encoding]::new($false))
+    $iniPath = Join-Path $settings 'DocuSearch.ini'
+    $iniLines = @('[General]','welcomeDone=true','monitorFileChanges=false','closeConfirmAsk=false')
+    [IO.File]::WriteAllLines($iniPath,$iniLines,[Text.UTF8Encoding]::new($false))
+    $actualIni = [IO.File]::ReadAllLines($iniPath)
+    if ($actualIni.Count -ne $iniLines.Count -or ($actualIni -join $nl) -cne ($iniLines -join $nl)) { throw 'Invalid isolated test settings' }
+    Write-Host 'Verified isolated profile INI lines; welcome handled and close confirmation disabled for unattended acceptance.'
     $env:DOCUSEARCH_TEST_PROFILE = $profile
     $env:DOCUSEARCH_QT_RELINK_MARKER = Join-Path $work 'modified-qt-marker.txt'
     Write-Host 'Starting unchanged application executable with rebuilt shared Qt SVG library.'
