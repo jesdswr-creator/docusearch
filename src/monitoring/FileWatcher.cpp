@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "FileWatcher.h"
+#include <cstddef>
 #include "../core/Logger.h"
 #include "../core/FileUtils.h"
 #include "../core/Constants.h"
@@ -238,6 +239,7 @@ void FileWatcher::workerLoop(WatchCtx* ctx) {
             continue;
         }
         if (bytesReturned == 0) continue;
+        if (bytesReturned>ctx->buffer.size()) {emit rescanRequested(ctx->rootDir);continue;}
 
         // Iterate FILE_NOTIFY_INFORMATION records. Each record has:
         //   NextEntryOffset (DWORD) - byte offset to the next record, 0 = last
@@ -246,56 +248,46 @@ void FileWatcher::workerLoop(WatchCtx* ctx) {
         //   FileName[]          (WCHAR[]) - NOT null-terminated
         // For renames, Windows emits an OLD_NAME record immediately followed by a
         // NEW_NAME record. We pair them up so callers see a single renamed() signal.
-        BYTE* p = reinterpret_cast<BYTE*>(ctx->buffer.data());
-        for (;;) {
-            auto* info = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(p);
-            const QString name = QString::fromWCharArray(
-                info->FileName, info->FileNameLength / sizeof(wchar_t));
-            const QString full = ctx->rootDir +
-                (ctx->rootDir.endsWith('\\') ? "" : "\\") + name;
-
-            DWORD nextOffset = info->NextEntryOffset;
-
-            switch (info->Action) {
-            case FILE_ACTION_ADDED:
-                emit fileAdded(full);
-                break;
-            case FILE_ACTION_MODIFIED:
-                emit fileModified(full);
-                break;
-            case FILE_ACTION_RENAMED_OLD_NAME: {
-                // The next record in this buffer should be the matching NEW_NAME.
-                // If there is no next record (buffer ended on OLD_NAME - rare),
-                // treat as a delete of the old path.
-                if (nextOffset == 0) {
-                    emit fileDeleted(full);
-                } else {
-                    BYTE* pNext = p + nextOffset;
-                    auto* next = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(pNext);
-                    const QString newName = QString::fromWCharArray(
-                        next->FileName, next->FileNameLength / sizeof(wchar_t));
-                    const QString newFull = ctx->rootDir +
-                        (ctx->rootDir.endsWith('\\') ? "" : "\\") + newName;
-                    emit fileRenamed(full, newFull);
-                    // Consume BOTH records: advance to the entry after NEW_NAME.
-                    nextOffset = nextOffset + next->NextEntryOffset;
+        BYTE* base = reinterpret_cast<BYTE*>(ctx->buffer.data());
+        DWORD pos=0;
+        constexpr DWORD headerSize=offsetof(FILE_NOTIFY_INFORMATION,FileName);
+        const auto validRecord=[&](DWORD offset) {
+            if(offset>bytesReturned || bytesReturned-offset<headerSize)return false;
+            const auto* info=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(base+offset);
+            const DWORD remaining=bytesReturned-offset;
+            return info->FileNameLength%sizeof(wchar_t)==0 && info->FileNameLength<=remaining-headerSize &&
+                (!info->NextEntryOffset || (info->NextEntryOffset>=headerSize+info->FileNameLength &&
+                  info->NextEntryOffset<=remaining-headerSize && info->NextEntryOffset%alignof(DWORD)==0));
+        };
+        const auto fullPath=[&](const FILE_NOTIFY_INFORMATION* info) {
+            return ctx->rootDir + (ctx->rootDir.endsWith('\\')?"":"\\") +
+                QString::fromWCharArray(info->FileName,info->FileNameLength/sizeof(wchar_t));
+        };
+        for(;;) {
+            if(!validRecord(pos)) {emit rescanRequested(ctx->rootDir);break;}
+            const auto* info=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(base+pos);
+            const QString full=fullPath(info);
+            DWORD nextOffset=info->NextEntryOffset;
+            switch(info->Action) {
+            case FILE_ACTION_ADDED: emit fileAdded(full);break;
+            case FILE_ACTION_MODIFIED: emit fileModified(full);break;
+            case FILE_ACTION_RENAMED_OLD_NAME:
+                if(nextOffset && validRecord(pos+nextOffset)) {
+                    const auto* next=reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(base+pos+nextOffset);
+                    if(next->Action==FILE_ACTION_RENAMED_NEW_NAME) {
+                        emit fileRenamed(full,fullPath(next));
+                        nextOffset=next->NextEntryOffset ? nextOffset+next->NextEntryOffset : 0;
+                        break;
+                    }
                 }
-                break;
+                // A lone OLD event does not prove a deletion or paired move.
+                emit rescanRequested(ctx->rootDir);break;
+            case FILE_ACTION_RENAMED_NEW_NAME: emit fileAdded(full);break;
+            case FILE_ACTION_REMOVED: emit fileDeleted(full);break;
+            default: break;
             }
-            case FILE_ACTION_RENAMED_NEW_NAME:
-                // Already consumed by the matching OLD_NAME record above.
-                // A standalone NEW_NAME (without a preceding OLD_NAME) should not
-                // happen in practice; ignore it defensively.
-                break;
-            case FILE_ACTION_REMOVED:
-                emit fileDeleted(full);
-                break;
-            default:
-                break;
-            }
-
-            if (nextOffset == 0) break;
-            p += nextOffset;
+            if(!nextOffset)break;
+            pos+=nextOffset;
         }
     }
 #else

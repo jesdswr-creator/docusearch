@@ -1,3 +1,4 @@
+#include <QSet>
 // ============================================================
 // tst_Wiring.cpp — WIRING tests for the pipeline controllers
 // ============================================================
@@ -712,6 +713,23 @@ private slots:
         QCOMPARE(fake.batches.size(),1);
         QCOMPARE(fake.batches.at(0).fileIds,QVector<int>{int(valid)});
         QCOMPARE(em.countMissingEmbeddings(),qint64(0));
+    }
+
+    void largeOcrBacklogYieldsAtBoundedBatchBoundary() {
+        for(int i=0;i<31;++i) QVERIFY(seedFile(QString("bounded-%1.png").arg(i),"png",kNeedsOcr,OS::kPending)>0);
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setFirstRunMode(true);ex.setFirstRunSessionCap(25);
+        ex.setTickIntervalMs(20);QList<qint64> queued;QSet<qint64> seen;
+        ex.setOcrHooks([&](const QList<ExtractionController::ExtractionTodo>& tasks){
+            queued.clear();for(const auto& t:tasks)queued.append(t.fileId);return int(tasks.size());
+        },[]{},[]{return 0;});
+        QSignalSpy rearm(&ex,&ExtractionController::autoRearmRequested);
+        ex.startFromDatabase();QCOMPARE(queued.size(),25);
+        for(auto id:queued){QVERIFY(!seen.contains(id));seen.insert(id);QVERIFY(ex.noteOcrResult(id,OcrResult::recognized("body")));}
+        QVERIFY(!ex.isRunning());QVERIFY(rearm.count()>0); // safe refresh boundary, six untouched remain
+        ex.startFromDatabase();QCOMPARE(queued.size(),6);
+        for(auto id:queued){QVERIFY(!seen.contains(id));seen.insert(id);QVERIFY(ex.noteOcrResult(id,OcrResult::recognized("body")));}
+        QVERIFY(!ex.isRunning());QCOMPARE(seen.size(),31);
+        QCOMPARE(ExtractionController::gatherTodoItems(db_->raw()).ocr.size(),0);
     }
 
     void ocrOnlySessionCanCancelAfterNativeTimerStops() {

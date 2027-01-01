@@ -44,6 +44,9 @@ public:
     // Mark a file as deleted (remove all rows). Returns true if rows were deleted.
     bool deleteFile(qint64 fileId);
     bool deleteByPath(const QString& path);
+    // Only call for a verified paired filesystem rename. Changed metadata
+    // invalidates derived content atomically. Never merge a destination row.
+    bool relocateFile(const FileRecord& oldRecord, const FileRecord& destination);
 
     // Lookup by path. Returns false if not found.
     bool getByPath(const QString& path, FileRecord& out);

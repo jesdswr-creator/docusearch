@@ -324,6 +324,7 @@ void ExtractionController::startFromDatabase()
     if (lists.text.isEmpty() && lists.ocr.isEmpty()) {
         // Show detailed extraction status instead of a generic message.
         emit statusMessage(extractionStatusString(), 5000);
+        if (m_firstRunMode) { m_firstRunMode=false; emit firstRunDrainComplete(); }
         return;
     }
     startSessionInternal(lists.text, lists.ocr);
@@ -380,6 +381,13 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
             else ++it;
         }
     }
+    // OCR used to enqueue the ENTIRE picture library in one session,
+    // so the hourly metadata refresh could never find an idle boundary.
+    // Keep the queue small regardless of installed RAM; the normal rearm
+    // drains successive batches without repeating committed work.
+    const int ocrCap = qMax(1,qMin(25,sessionCap));
+    const bool moreOcr = ocrTodo.size() > ocrCap;
+    if (moreOcr) ocrTodo.resize(ocrCap);
     if (!ocrTodo.isEmpty()) {
         if (m_ocrEnqueue) {
             const int queued = m_ocrEnqueue(ocrTodo);
@@ -400,6 +408,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
     state->todo = std::move(todo);
     state->total = total;
     state->maxFiles = maxFilesThisSession;
+    state->moreOcr = moreOcr && m_ocrExpected > 0;
     ++m_sessionGen;
     state->sessionGen = m_sessionGen;
     m_session = state;
@@ -494,7 +503,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // return to the conservative 30-file/60 s cadence. (OCR
                 // tasks may still be in flight; they complete on the
                 // pool independently.)
-                if (m_firstRunMode) {
+                if (m_firstRunMode && !state->moreOcr) {
                     m_firstRunMode = false;
                     emit firstRunDrainComplete();
                     DS_INFO("Extract", "First-run extraction drain complete.");
@@ -510,7 +519,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // the rest of the backlog with the same battle-tested
                 // queue.
                 emit backfillWakeRequested();
-                if (state->discoveredOcr) emit autoRearmRequested(1500);
+                if (state->discoveredOcr || state->moreOcr) emit autoRearmRequested(1500);
             } else {
                 emit statusMessage(
                     QString("Extracted %1 of %2 — next batch runs automatically "
@@ -746,6 +755,7 @@ bool ExtractionController::noteOcrResult(qint64 fileId, const OcrResult& result,
             m_cancelFlag.store(false);
             m_ocrExpected = 0;
             m_ocrReceived = 0;
+            if (m_timer) { m_timer->stop();m_timer->deleteLater();m_timer=nullptr; }
             m_session.clear();
             emit extractingChanged(false);
             emit progressUpdated(0, 1, false);

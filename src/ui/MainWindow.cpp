@@ -8,6 +8,9 @@
 #include "ModernTooltip.h"
 #include "SearchBar.h"
 #include "ResultsPane.h"
+#include "DuplicateProgressDialog.h"
+#include <QPointer>
+#include <QScopedValueRollback>
 #include "PreviewPane.h"
 #include "MetadataPane.h"
 #include "TagsNotesPane.h"
@@ -748,7 +751,11 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     connect(extractionController_.get(), &ExtractionController::statusMessage, this,
             [this](const QString& m, int t) { statusBar()->showMessage(m, t); });
     connect(extractionController_.get(), &ExtractionController::extractingChanged, this,
-            [this](bool on) { if (searchBar_) searchBar_->setExtracting(on); });
+            [this](bool on) {
+                if (searchBar_) searchBar_->setExtracting(on);
+                if (!on && !dbResetting_ && (autoScanPending_ || !pendingRenames_.isEmpty()))
+                    QTimer::singleShot(0,this,[this]{ drainPendingRenames(); if(autoScanPending_) autoScanIndexedFolders(); });
+            });
     connect(extractionController_.get(), &ExtractionController::progressUpdated, this,
             [this](int value, int max, bool visible) {
                 if (!extractionProgressBar_) return;
@@ -2800,6 +2807,10 @@ void MainWindow::refreshPreviewForSelectedFile() {
 // ============================================================
 void MainWindow::onExtract() {
     if (dbResetting_) return;
+    if (extractionController_ && !extractionController_->isRunning() &&
+        (autoScanPending_ || (scanPipeline_ && scanPipeline_->isAutoScanRunning()))) {
+        requestAutoExtract(); return;
+    }
     // v1.7.21: the session state machine (todo gathering, session cap,
     // 200 ms driver tick, pool hand-off, watcher continuation, cancel,
     // OCR accounting) lives in ExtractionController — headless and
@@ -2809,63 +2820,64 @@ void MainWindow::onExtract() {
     if (extractionController_) extractionController_->startFromDatabase();
 }
 
-void MainWindow::autoScanIndexedFolders() {
-    if (dbResetting_) return;
-    if (!scanPipeline_ || !repo_ || !db_) return;
+void MainWindow::scheduleAutoScanRetry() {
+    if (autoScanRetryScheduled_) return;
+    autoScanRetryScheduled_=true;
+    QTimer::singleShot(2000,this,[this] {
+        autoScanRetryScheduled_=false;
+        if (dbResetting_) return;
+        drainPendingRenames();
+        if (autoScanPending_) autoScanIndexedFolders();
+        else if (pendingRenames_.isEmpty()) requestAutoExtract();
+    });
+}
 
-    // v1.7.3: the old guard DROPPED the hourly tick silently whenever an
-    // extraction session or a full re-index was busy - with long runs
-    // that made the scan "never happen". Retry shortly after instead of
-    // losing the tick.
+void MainWindow::autoScanIndexedFolders() {
+    if (dbResetting_ || !scanPipeline_ || !repo_ || !db_) return;
+    if (settings_.indexedDrives.isEmpty()) { autoScanPending_=false; return; }
+    autoScanPending_=true;
+    if (scanPipeline_->isAutoScanRunning()) return;
+    // Never write scanner metadata under a live native/OCR session.
+    // The next bounded session completion gets priority over rearm.
     if (extractionController_ && extractionController_->isRunning()) {
-        QTimer::singleShot(10 * 60 * 1000, this, [this]{
-            autoScanIndexedFolders();
-        });
+        statusBar()->showMessage("Folder refresh queued for the next indexing batch boundary.",5000);
         return;
     }
-
-    // CRITICAL: Only scan the folders the user explicitly added via
-    // Settings -> Indexing -> Indexed Drives (see v1.6 notes for why
-    // DB-derived folders were wrong).
-    if (settings_.indexedDrives.isEmpty()) return;
-
-    statusBar()->showMessage("Auto-scanning indexed folders...");
-    // v1.7.24: the walk (and its >30-min watchdog) live in the
-    // controller; the result arrives via onAutoScanFinished.
-    scanPipeline_->startAutoScan(currentScanParams());
+    if (scanPipeline_->hasOutstandingJobs()) { scheduleAutoScanRetry(); return; }
+    if (!pendingRenames_.isEmpty()) { drainPendingRenames(); if(!pendingRenames_.isEmpty()) {scheduleAutoScanRetry();return;} }
+    auto permit=BackgroundWorkload::instance().tryEnter(WorkLane::Extract);
+    // Metadata-first onboarding must not remain empty simply because
+    // system pressure blocks background compute. Only the first scan
+    // may discover paths without a compute permit; skip eager hashes for
+    // that pass. Later refreshes use the normal governor and hash policy.
+    if (!permit && initialAutoScanCompleted_) { scheduleAutoScanRetry(); return; }
+    auto params=currentScanParams();
+    if (!permit) params.hashEnabled=false;
+    statusBar()->showMessage("Refreshing indexed folders...");
+    if (!scanPipeline_->startAutoScan(params)) { scheduleAutoScanRetry(); return; }
+    autoScanPermit_=std::move(permit);
+    autoScanPending_=false;
 }
 
 void MainWindow::onAutoScanFinished(const DocuSearch::ScanStats& stats) {
+    autoScanPermit_.reset();
+    initialAutoScanCompleted_=true;
     updateIndexStats();
-
-    const QString unavailableNote = stats.unavailable > 0
-        ? QStringLiteral(" (%1 folder%2 unavailable)")
-              .arg(stats.unavailable)
-              .arg(stats.unavailable == 1 ? "" : "s")
-        : QString();
-
-    if (stats.newFiles > 0 || stats.updatedFiles > 0) {
-        statusBar()->showMessage(
-            QStringLiteral("Auto-scan complete: %1 new, %2 changed, %3 "
-                           "removed%4")
-                .arg(stats.newFiles)
-                .arg(stats.updatedFiles)
-                .arg(stats.removedFiles)
-                .arg(unavailableNote),
-            8000);
-        // Only wake the extraction pipeline when there is actual work;
-        // waking it on every idle tick was pure noise.
-        QTimer::singleShot(500, this, [this]() {
-            autoExtractRetryLeft_ = 20;  // fresh budget (see requestAutoExtract)
-            requestAutoExtract();
-        });
-    } else {
-        statusBar()->showMessage(
-            QStringLiteral("Auto-scan complete: index up to date "
-                           "(%1 removed%2)")
-                .arg(stats.removedFiles).arg(unavailableNote),
-            5000);
+    const QString unavailableNote=stats.unavailable>0 ? QString(" (%1 unavailable folder(s))").arg(stats.unavailable) : QString();
+    statusBar()->showMessage(QString("Folder refresh: %1 new, %2 changed, %3 removed%4")
+        .arg(stats.newFiles).arg(stats.updatedFiles).arg(stats.removedFiles).arg(unavailableNote),8000);
+    if (stats.newFiles || stats.updatedFiles || stats.removedFiles) {
+        if(selectedFileId_ && !QFileInfo::exists(selectedPath_)) onFileSelected(0,QString());
+        if(searchBar_ && !searchBar_->text().trimmed().isEmpty()) onSearch(searchBar_->text());
     }
+    // A pending rename is processed before a new extraction batch.
+    // Resume even if the refresh itself found no changes: it may have
+    // interrupted an unfinished first-run backlog at its safe boundary.
+    QTimer::singleShot(500,this,[this] {
+        drainPendingRenames();
+        autoExtractRetryLeft_=20;
+        requestAutoExtract();
+    });
 }
 
 void MainWindow::onFolderScanFinished(int indexed, int skipped, int hashed) {
@@ -2912,6 +2924,9 @@ void MainWindow::requestAutoExtract() {
     // together meant the second one CANCELLED the run the first had just
     // started).
     if (extractionController_ && extractionController_->isRunning()) return;
+    drainPendingRenames();
+    if (!pendingRenames_.isEmpty()) { scheduleAutoScanRetry(); return; }
+    if (autoScanPending_) { autoScanIndexedFolders(); return; }
     // The startup/hourly scan walks the very files we would extract and
     // writes to its own DB connection. Rather than racing it, wait; its
     // finished handler wakes extraction when work exists anyway.
@@ -3117,6 +3132,7 @@ bool MainWindow::removeAndRebuildDatabase() {
     // Commit succeeded and every indexed table was verified empty.
     // Reject old async delivery; OCR never writes on its worker thread
     // and clearQueue invalidates even results already queued for delivery.
+    pendingRenames_.clear();
     if (extractionController_) extractionController_->invalidateForIndexReset();
     if (ocrPool_) ocrPool_->clearQueue();
     if (embeddingController_) embeddingController_->stopAll();
@@ -3209,6 +3225,7 @@ bool MainWindow::restoreDatabaseFromBackup(const QString& zipPath) {
     }
     // Discard every pre-restore result generation even if the restored
     // snapshot uses some of the same historical file IDs.
+    pendingRenames_.clear();
     if (extractionController_) extractionController_->invalidateForIndexReset();
     if (ocrPool_) ocrPool_->clearQueue();
     if (embeddingController_) embeddingController_->stopAll();
@@ -3790,6 +3807,9 @@ bool MainWindow::extractAndIndexFile(const QString& path) {
 void MainWindow::onFileModified(const QString& path) {
     if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
     if (!repo_ || !db_) return;
+    for(const auto& pair:pendingRenames_) if(pair.second.compare(path,Qt::CaseInsensitive)==0) {
+        autoScanPending_=true; return;
+    }
     try {
         // v1.7.5: the old code routed through indexer_->reindexFile(),
         // but indexer_ is never constructed in this build — the guard
@@ -3816,59 +3836,72 @@ void MainWindow::onFileModified(const QString& path) {
 
 void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
     if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
-    if (!repo_ || !db_) return;
-    try {
-        // Renaming to an excluded/unsupported/reparse path must never
-        // put that destination into the searchable index.
-        if (!admitsIndexedPath(newPath) || !QFileInfo(newPath).isFile()) {
-            repo_->deleteByPath(oldPath);
-            updateIndexStats();
-            return;
+    // Coalesce successive renames before any delayed decoding/writes.
+    for(auto& pair:pendingRenames_) {
+        if (pair.second.compare(oldPath,Qt::CaseInsensitive)==0) {
+            pair.second=newPath; drainPendingRenames(); return;
         }
-        // Task 2 Part A: Update path without re-extracting (content unchanged).
-        // Look up file_id by old path, update path + filename in-place.
-        FileRecord r;
-        if (repo_->getByPath(oldPath, r)) {
-            const QFileInfo fi(newPath);
-            sqlite3* raw = db_->raw();
-            if (raw) {
-                sqlite3_stmt* upd = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "UPDATE Files SET path=?1, filename=?2 WHERE id=?3;",
-                    -1, &upd, nullptr);
-                if (upd) {
-                    QByteArray pth = FileUtils::toNative(newPath).toUtf8();
-                    QByteArray fn = fi.fileName().toUtf8();
-                    sqlite3_bind_text(upd, 1, pth.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(upd, 2, fn.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(upd, 3, r.id);
-                    sqlite3_step(upd);
-                    sqlite3_finalize(upd);
-                }
-                // Update SearchIndex path + filename too.
-                sqlite3_stmt* sIdx = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "UPDATE SearchIndex SET path=?1, filename=?2 WHERE file_id=?3;",
-                    -1, &sIdx, nullptr);
-                if (sIdx) {
-                    QByteArray pth = FileUtils::toNative(newPath).toUtf8();
-                    QByteArray fn = fi.fileName().toUtf8();
-                    sqlite3_bind_text(sIdx, 1, pth.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(sIdx, 2, fn.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(sIdx, 3, r.id);
-                    sqlite3_step(sIdx);
-                    sqlite3_finalize(sIdx);
-                }
-            }
-            statusBar()->showMessage("File renamed: " + fi.fileName(), 3000);
-        } else {
-            // Old path not in DB — treat as new file.
-            onFileAdded(newPath);
-        }
-        DS_INFO("Watcher", QString("Renamed: %1 -> %2").arg(oldPath, newPath));
-    } catch (...) {
-        DS_INFO("Watcher", "Failed to handle rename");
     }
+    if(pendingRenames_.size()>=256) { autoScanIndexedFolders(); return; }
+    pendingRenames_.append(qMakePair(oldPath,newPath));
+    drainPendingRenames();
+}
+
+void MainWindow::drainPendingRenames() {
+    if(pendingRenames_.isEmpty())return;
+    if(dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_ || !repo_ || !db_) {
+        pendingRenames_.clear(); return;
+    }
+    if ((extractionController_ && extractionController_->isRunning()) ||
+        (scanPipeline_ && scanPipeline_->hasOutstandingJobs())) {
+        autoScanPending_=true; // guaranteed boundary wake; keep paired moves first
+        return;
+    }
+    bool any=false, refresh=false;
+    while(!pendingRenames_.isEmpty()) {
+        const auto pair=pendingRenames_.front();
+        FileRecord old;
+        if(!repo_->getByPath(FileUtils::toNative(pair.first),old)) {
+            pendingRenames_.removeFirst();refresh=true;continue;
+        }
+        const QFileInfo fi(pair.second);
+        if(!admitsIndexedPath(pair.second) || !fi.isFile()) {
+            // No direct deletion on uncertain accessibility or policy boundary.
+            // Safe scanner validates absence/exclusions; annotations are never
+            // transferred to a file outside the authorized scope.
+            pendingRenames_.removeFirst();refresh=true;continue;
+        }
+        FileRecord next;
+        next.path=FileUtils::toNative(fi.absoluteFilePath());next.filename=fi.fileName();
+        next.extension=fi.suffix().toLower();next.size=fi.size();
+        next.createdDate=fi.birthTime();next.modifiedDate=fi.lastModified();
+        const bool changed=old.extension!=next.extension || old.size!=next.size ||
+            old.modifiedDate.toSecsSinceEpoch()!=next.modifiedDate.toSecsSinceEpoch();
+        // Changed bytes/format must not race an old AI-vector completion.
+        if(changed && embeddingController_) {
+            if(bgeService_) bgeService_->cancelBackgroundBatch();
+            if(!embeddingController_->embeddingPool()->waitForDone(0)) {
+                scheduleAutoScanRetry();return;
+            }
+        }
+        if(repo_->relocateFile(old,next)) {
+            any=true; refresh=refresh||changed;
+            if(selectedFileId_==old.id) onFileSelected(old.id,next.path);
+            DS_INFO("Watcher","Verified paired rename updated index atomically.");
+        } else {
+            // Destination collision or transaction failure: no in-place
+            // annotation merge. Reconcile using the ordinary safe scan.
+            refresh=true;
+            DS_WARN("Watcher","Paired rename could not be committed; refresh queued.");
+        }
+        pendingRenames_.removeFirst();
+    }
+    if(any) {
+        updateIndexStats();
+        if(searchBar_ && !searchBar_->text().trimmed().isEmpty()) onSearch(searchBar_->text());
+    }
+    if(refresh) autoScanPending_=true;
+    if(autoScanPending_) scheduleAutoScanRetry();
 }
 
 void MainWindow::onFileDeleted(const QString& path) {
@@ -4061,6 +4094,9 @@ void MainWindow::onOpenSettings() {
                 if (applyNewSettings(s)) dlg.accept();
             });
 
+        QObject::connect(&dlg, &SettingsDialog::refreshIndexRequested,
+            this,[this] { autoScanIndexedFolders(); });
+
         QObject::connect(&dlg, &SettingsDialog::removeDatabaseRequested,
             this, [this, &dlg](){
                 if (removeAndRebuildDatabase()) dlg.accept();
@@ -4198,7 +4234,8 @@ bool MainWindow::applyNewSettings(const AppSettings& s) {
             dbResetting_=false;
             return fail("Could not reconcile indexed folders. Settings and the index remain unchanged.");
         }
-        if (extractionController_) extractionController_->invalidateForIndexReset();
+        pendingRenames_.clear();
+    if (extractionController_) extractionController_->invalidateForIndexReset();
         if (ocrPool_) ocrPool_->clearQueue();
         if (embeddingController_) embeddingController_->stopAll();
         if (bgeService_) bgeService_->invalidateQueuedBatchSignals();
@@ -4381,7 +4418,7 @@ void MainWindow::onDetectDuplicates() {
     // results pane and hash the same files twice (the old code guarded
     // a static bool across event-loop pumps; the controller's atomic
     // running flag is the honest version of the same guard).
-    if (!duplicateScan_ || duplicateScan_->isRunning()) return;
+    if (!duplicateScan_ || duplicateScan_->isRunning() || duplicateFinishing_ || dupProgress_) return;
 
     // Nothing from a PREVIOUS run may survive on screen.
     dupResults_.clear();
@@ -4390,33 +4427,16 @@ void MainWindow::onDetectDuplicates() {
     resultsPane_->setAction(QString());
     resultsPane_->setAiSummary(QString());
 
-    // Range must never be 0..0 — that is QProgressDialog's "busy"
-    // mode, which shows a spinner forever for a job with nothing
-    // to do. The real maximum arrives with the first poll.
-    dupProgress_ = new QProgressDialog(
-        QStringLiteral("Comparing file contents..."),
-        QStringLiteral("Cancel"), 0, 1, this);
-    dupProgress_->setWindowTitle(QStringLiteral("Duplicates"));
-    dupProgress_->setWindowModality(Qt::WindowModal);
-    dupProgress_->setMinimumDuration(400);   // no flash for instant jobs
-    connect(dupProgress_, &QProgressDialog::canceled, this, [this]() {
-        // Cancel stops BEFORE the next file: nothing is ever
-        // half-compared, and the finished result reports the
-        // partial run honestly.
+    dupProgress_ = new DuplicateProgressDialog(this);
+    connect(dupProgress_, &QDialog::rejected, this, [this]() {
         if (duplicateScan_) duplicateScan_->cancel();
     });
     dupProgressTimer_ = new QTimer(dupProgress_);
-    connect(dupProgressTimer_, &QTimer::timeout, dupProgress_, [this]() {
-        if (!duplicateScan_ || !dupProgress_) return;
-        const int done = duplicateScan_->hashProgressDone();
-        const int total = qMax(1, duplicateScan_->hashProgressTotal());
-        dupProgress_->setMaximum(total);
-        dupProgress_->setValue(qMin(done, total));
-        if (done > 0) {
-            dupProgress_->setLabelText(
-                QStringLiteral("Comparing file contents... %1 / %2")
-                    .arg(done).arg(total));
-        }
+    const QPointer<DuplicateProgressDialog> progress(dupProgress_);
+    connect(dupProgressTimer_, &QTimer::timeout, dupProgress_, [this, progress]() {
+        if (!duplicateScan_ || !progress || dupProgress_ != progress.data()) return;
+        progress->updateCounts(duplicateScan_->hashProgressDone(),
+                               duplicateScan_->hashProgressTotal());
     });
     dupProgressTimer_->start(250);
 
@@ -4425,14 +4445,18 @@ void MainWindow::onDetectDuplicates() {
 
 void MainWindow::onDuplicateScanFinished(
         const DocuSearch::DuplicateScanResult& r) {
+    // The result message box below can itself run a nested event loop.
+    // Keep a second duplicate action from interrupting completion.
+    const QScopedValueRollback<bool> finishing(duplicateFinishing_, true);
     if (dupProgressTimer_) {
         dupProgressTimer_->stop();
         dupProgressTimer_ = nullptr;
     }
     if (dupProgress_) {
-        dupProgress_->setValue(dupProgress_->maximum());  // closes it
-        dupProgress_->deleteLater();
+        auto* progress = dupProgress_;
         dupProgress_ = nullptr;
+        progress->finish();
+        progress->deleteLater();
     }
 
     try {

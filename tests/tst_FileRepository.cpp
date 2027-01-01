@@ -82,6 +82,37 @@ private:
 
 private slots:
 
+    void pairedRenamePreservesIdentityAndRollsBackConflict() {
+        std::unique_ptr<Database> db;std::unique_ptr<FileRepository> repo;
+        QVERIFY(setup(db,repo));
+        const auto id=repo->upsertFile(makeRecord("D:/old.pdf","body"));QVERIFY(id>0);
+        QVERIFY(repo->updateContent(id,"unique body","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));
+        QVERIFY(repo->setFavorite(id,true));QVERIFY(repo->addTag(id,"Keep tag"));QVERIFY(repo->setNote(id,"Keep note"));
+        const auto exec=[&](const QString& q){return sqlite3_exec(db->raw(),q.toUtf8().constData(),nullptr,nullptr,nullptr)==SQLITE_OK;};
+        auto count=[&](const QString& table){sqlite3_stmt* st=nullptr;int n=-1;
+            const auto q=QString("SELECT count(*) FROM %1 WHERE file_id=%2").arg(table).arg(id).toUtf8();
+            if(sqlite3_prepare_v2(db->raw(),q.constData(),-1,&st,nullptr)==SQLITE_OK&&sqlite3_step(st)==SQLITE_ROW)n=sqlite3_column_int(st,0);
+            sqlite3_finalize(st);return n;};
+        QVERIFY(exec(QString("INSERT INTO BgeEmbeddings(file_id,embedding) VALUES(%1,x'00')").arg(id)));
+        QVERIFY(exec(QString("INSERT INTO EmbeddingChunks(file_id,chunk_index,embedding) VALUES(%1,0,x'00')").arg(id)));
+        FileRecord old;QVERIFY(repo->getById(id,old));FileRecord moved=old;
+        moved.path="D:/nested/new.pdf";moved.filename="new.pdf";
+        QVERIFY(repo->relocateFile(old,moved));QVERIFY(!repo->getByPath(old.path,old));
+        QVERIFY(repo->getByPath(moved.path,old));QCOMPARE(old.id,id);QVERIFY(old.isFavorite);
+        QCOMPARE(old.tags,QStringList{"Keep tag"});QCOMPARE(old.note,QString("Keep note"));
+        QCOMPARE(count("DocumentText"),1);QCOMPARE(count("SearchIndex"),1);QCOMPARE(count("BgeEmbeddings"),1);QCOMPARE(count("EmbeddingChunks"),1);
+        QVERIFY(repo->upsertFile(makeRecord("D:/collision.pdf","other"))>0);
+        FileRecord conflict=old;conflict.path="D:/collision.pdf";conflict.filename="collision.pdf";
+        QVERIFY(!repo->relocateFile(old,conflict));QVERIFY(repo->getByPath(moved.path,old));QCOMPARE(old.id,id);
+        QVERIFY(exec("CREATE TRIGGER fail_rename BEFORE UPDATE ON Files BEGIN SELECT RAISE(ABORT,'test');END"));
+        FileRecord changed=old;changed.path="D:/nested/new.docx";changed.filename="new.docx";changed.extension="docx";
+        QVERIFY(!repo->relocateFile(old,changed));QCOMPARE(count("DocumentText"),1);QCOMPARE(count("BgeEmbeddings"),1);
+        QVERIFY(exec("DROP TRIGGER fail_rename"));
+        QVERIFY(repo->relocateFile(old,changed));QVERIFY(repo->getById(id,old));QCOMPARE(old.extension,QString("docx"));QCOMPARE(old.indexingStatus,QString("metadata_only"));
+        QCOMPARE(count("DocumentText"),0);QCOMPARE(count("SearchIndex"),0);QCOMPARE(count("BgeEmbeddings"),0);QCOMPARE(count("EmbeddingChunks"),0);
+        QCOMPARE(old.tags,QStringList{"Keep tag"});QCOMPARE(old.note,QString("Keep note"));QVERIFY(old.isFavorite);
+    }
+
     // ---- upsert + lookup --------------------------------------------------
 
     void upsertFile_inserts() {

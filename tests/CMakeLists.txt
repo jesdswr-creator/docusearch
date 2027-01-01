@@ -157,6 +157,12 @@ target_link_libraries(tst_Wiring PRIVATE Qt6::Concurrent)
 # skips, the integrity-pass requeue/backfill contracts, the one-shot
 # junk-audit flag, the upsert-with-hash ingest, FIFO queueing and
 # the static purges.
+# Real recursive Windows file notification and shutdown integration.
+if(WIN32)
+    docusearch_add_test(tst_FileWatcher)
+    target_sources(tst_FileWatcher PRIVATE ../src/monitoring/FileWatcher.cpp)
+endif()
+
 docusearch_add_test(tst_ScanPipeline)
 target_sources(tst_ScanPipeline PRIVATE
     ../src/core/ScanPipelineController.cpp
@@ -174,6 +180,16 @@ target_sources(tst_DuplicateScan PRIVATE
     ../src/core/DuplicateScanController.cpp
 )
 target_link_libraries(tst_DuplicateScan PRIVATE Qt6::Concurrent)
+
+add_executable(tst_DuplicateProgressDialog tst_DuplicateProgressDialog.cpp)
+target_link_libraries(tst_DuplicateProgressDialog PRIVATE Qt6::Widgets Qt6::Test)
+if(MSVC)
+    set_target_properties(tst_DuplicateProgressDialog PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(tst_DuplicateProgressDialog PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
+endif()
+add_test(NAME tst_DuplicateProgressDialog COMMAND tst_DuplicateProgressDialog)
+set_tests_properties(tst_DuplicateProgressDialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # ---- Title bar widget test (v1.7.24) -----------------------------------
 # The extracted TitleBarWidget on a real window: the #titleBar
@@ -201,6 +217,21 @@ endif()
 add_test(NAME tst_MetadataLayout COMMAND tst_MetadataLayout)
 set_tests_properties(tst_MetadataLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+
+# Actual results/preview widget regression for Duplicates empty selection.
+find_package(Qt6 REQUIRED COMPONENTS PrintSupport)
+add_executable(tst_DuplicateSelectionClear tst_DuplicateSelectionClear.cpp
+    ../src/ui/PreviewPane.cpp ../src/ui/ResultsPane.cpp
+    ../src/ui/ResultItemDelegate.cpp ../src/ui/Theme.cpp ../src/core/StringUtils.cpp)
+target_link_libraries(tst_DuplicateSelectionClear PRIVATE
+    Qt6::Widgets Qt6::Svg Qt6::PrintSupport Qt6::Test)
+if(MSVC)
+    set_target_properties(tst_DuplicateSelectionClear PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(tst_DuplicateSelectionClear PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
+endif()
+add_test(NAME tst_DuplicateSelectionClear COMMAND tst_DuplicateSelectionClear)
+set_tests_properties(tst_DuplicateSelectionClear PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # ---- OCR helper test (separate function — no SQLite deps) -------------
 # Verifies the Windows.Media.Ocr helper exe crash safety. Tests that the

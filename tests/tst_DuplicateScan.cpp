@@ -153,6 +153,23 @@ private slots:
         db_.reset();
     }
 
+    void completionCanStartAnotherScanWithoutLosingResult() {
+        int completions = 0;
+        connect(ctrl_.get(), &DuplicateScanController::finished, this,
+                [&](const DuplicateScanResult& result) {
+            QCOMPARE(result.groupCount,1);
+            if (++completions == 1) ctrl_->start(dbPath_);
+        });
+        const auto data=makeContent("repeat-twin",4);
+        QVERIFY(makeFile("a.pdf",data));
+        QVERIFY(makeFile("b.pdf",data));
+        QVERIFY(indexFile("a.pdf")); QVERIFY(indexFile("b.pdf"));
+        ctrl_->start(dbPath_);
+        waitUntil([&]{return completions==2;},10000);
+        QCOMPARE(completions,2);
+        QVERIFY(!ctrl_->isRunning());
+    }
+
     // ---- the scan --------------------------------------------------
 
     void scanFindsRealDuplicatesAndDropsSingletons() {

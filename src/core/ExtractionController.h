@@ -252,6 +252,7 @@ private:
         int total = 0;
         int maxFiles = 0;
         bool discoveredOcr = false;
+        bool moreOcr = false;
         ExtractionTodo current;
         QString  currentFileName;
         quint64  sessionGen = 0;

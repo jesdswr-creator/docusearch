@@ -32,6 +32,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <utility>
 #ifdef Q_OS_WIN
 #  include <windows.h>
 #endif
@@ -65,10 +66,13 @@ QString physicalIdentity(const QString& path) {
 DuplicateScanController::DuplicateScanController(QObject* parent)
     : QObject(parent) {
     connect(&watcher_, &QFutureWatcher<void>::finished, this, [this]() {
+        // Keep the result alive across receiver callbacks and detach it
+        // before the signal. A receiver is allowed to start another run
+        // synchronously; never reset that new run's result after emit.
+        const auto completed = std::move(result_);
         running_ = false;
-        if (result_)
-            emit finished(*result_);
-        result_.reset();
+        if (completed)
+            emit finished(*completed);
     });
 }
 

@@ -34,7 +34,6 @@ class QListWidgetItem;
 class QLabel;
 class QPushButton;
 class QProgressBar;
-class QProgressDialog;
 
 namespace DocuSearch {
 
@@ -47,6 +46,7 @@ class FileWatcher;
 class MemoryMonitor;
 class GracefulDegradation;
 
+class DuplicateProgressDialog;
 class SearchBar;
 class ResultsPane;
 class PreviewPane;
@@ -239,7 +239,8 @@ public:
     // v1.7.24: the duplicates progress dialog lives across the whole
     // async scan (created in onDetectDuplicates, closed in
     // onDuplicateScanFinished) and polls the worker's atomic counter.
-    QProgressDialog* dupProgress_       = nullptr;
+    DuplicateProgressDialog* dupProgress_ = nullptr;
+    bool duplicateFinishing_ = false;
     QTimer*          dupProgressTimer_  = nullptr;
     // v1.7.24: one "OCR this file" job at a time (the acquisition now
     // runs on a worker instead of pumping the UI thread).
@@ -285,6 +286,13 @@ public:
     QTimer*         statsCoalesceTimer_        = nullptr;
     QFutureWatcher<bool> autoBackupWatcher_;
     int             autoExtractRetryLeft_ = 0;
+    bool            autoScanPending_ = false;
+    bool            initialAutoScanCompleted_ = false;
+    bool            autoScanRetryScheduled_ = false;
+    std::shared_ptr<void> autoScanPermit_;
+    QList<QPair<QString,QString>> pendingRenames_;
+    void drainPendingRenames();
+    void scheduleAutoScanRetry();
     qint64          lastWatcherRescanMs_  = 0;
     bool            maximized_            = false;
     bool            ocrBtnEnabled_        = true;

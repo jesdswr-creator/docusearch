@@ -8,6 +8,8 @@
 #include "../database/Database.h"
 #include "../backup/BackupManager.h"
 #include "../core/Config.h"
+#include "../core/SystemProfile.h"
+#include "../core/TierConfig.h"
 #include "../ocr/WindowsOcrEngine.h"
 
 #include <QVBoxLayout>
@@ -113,6 +115,10 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     drvRow->addWidget(rmDrvBtn);
     drvLay->addLayout(drvRow);
     idxLay->addWidget(drvBox);
+    auto* refreshIndexBtn=new QPushButton("Refresh indexed folders now",this);
+    refreshIndexBtn->setToolTip("Refresh the currently applied folder list. If indexing is active, refresh runs between batches.");
+    idxLay->addWidget(refreshIndexBtn);
+    connect(refreshIndexBtn,&QPushButton::clicked,this,[this] {emit refreshIndexRequested();});
 
     // Excludes
     auto* exBox = new QGroupBox("Excluded Folders", this);
@@ -211,6 +217,12 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     hashFilesCheck_->setChecked(current_.hashLargeFiles);
     monitorCheck_ = new QCheckBox("Monitor indexed drives for live changes", this);
     monitorCheck_->setChecked(current_.monitorFileChanges);
+    const bool liveAvailable=TierConfigManager::getConfig(SystemProfiler::instance()->tier()).enableLiveIndexing;
+    monitorCheck_->setEnabled(liveAvailable);
+    auto* refreshMode=new QLabel(liveAvailable
+        ? "Live monitoring can be enabled. Periodic refresh also runs at startup and hourly."
+        : "Low-memory mode: live monitoring is disabled. Folder changes are refreshed at startup and hourly between indexing batches. Use Refresh indexed folders now for an immediate request.",this);
+    refreshMode->setWordWrap(true);
 
     perfLay->addRow("Worker threads", threadsSpin_);
     perfLay->addRow("Target CPU %", cpuTargetSpin_);
@@ -218,6 +230,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     perfLay->addRow("", pauseOnHeavyCheck_);
     perfLay->addRow("", hashFilesCheck_);
     perfLay->addRow("", monitorCheck_);
+    perfLay->addRow("",refreshMode);
     tabs->addTab(wrapInScroll(perfTab), "Performance");
 
     // -------- OCR tab -------- REMOVED.

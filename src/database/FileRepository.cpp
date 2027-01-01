@@ -246,6 +246,48 @@ bool FileRepository::deleteByPath(const QString& path) {
     return deleteFile(r.id);
 }
 
+bool FileRepository::relocateFile(const FileRecord& oldRecord,const FileRecord& destination) {
+    sqlite3* raw=db_.raw();
+    if (!raw || oldRecord.id<=0 || destination.path.isEmpty() || !sqlite3_get_autocommit(raw) ||
+        sqlite3_exec(raw,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK) return false;
+    const auto rollback=[&] {sqlite3_exec(raw,"ROLLBACK",nullptr,nullptr,nullptr);return false;};
+    const bool changed=oldRecord.extension!=destination.extension || oldRecord.size!=destination.size ||
+        oldRecord.modifiedDate.toSecsSinceEpoch()!=destination.modifiedDate.toSecsSinceEpoch();
+    // Unique destination conflicts must never steal another file's ID or annotations.
+    sqlite3_stmt* st=nullptr;
+    const char* sql="UPDATE Files SET path=?1,filename=?2,extension=?3,size=?4,created_date=?5,modified_date=?6,"
+        "hash=CASE WHEN ?7 THEN '' ELSE hash END,"
+        "indexing_status=CASE WHEN ?7 THEN 'metadata_only' ELSE indexing_status END,"
+        "ocr_status=CASE WHEN ?7 THEN 'pending' ELSE ocr_status END "
+        "WHERE id=?8 AND path=?9 AND size=?10 AND modified_date=?11 AND extension=?12";
+    if(sqlite3_prepare_v2(raw,sql,-1,&st,nullptr)!=SQLITE_OK) {sqlite3_finalize(st);return rollback();}
+    bindText(st,1,destination.path);bindText(st,2,destination.filename);bindText(st,3,destination.extension);
+    sqlite3_bind_int64(st,4,destination.size);sqlite3_bind_int64(st,5,destination.createdDate.toSecsSinceEpoch());
+    sqlite3_bind_int64(st,6,destination.modifiedDate.toSecsSinceEpoch());sqlite3_bind_int(st,7,changed?1:0);
+    sqlite3_bind_int64(st,8,oldRecord.id);bindText(st,9,oldRecord.path);sqlite3_bind_int64(st,10,oldRecord.size);
+    sqlite3_bind_int64(st,11,oldRecord.modifiedDate.toSecsSinceEpoch());bindText(st,12,oldRecord.extension);
+    const bool updated=sqlite3_step(st)==SQLITE_DONE && sqlite3_changes(raw)==1;sqlite3_finalize(st);
+    if(!updated)return rollback();
+    if(changed) {
+        for(const char* query:{"DELETE FROM SearchIndex WHERE file_id=?1","DELETE FROM DocumentText WHERE file_id=?1",
+                "DELETE FROM BgeEmbeddings WHERE file_id=?1","DELETE FROM EmbeddingChunks WHERE file_id=?1"}) {
+            st=nullptr;
+            if(sqlite3_prepare_v2(raw,query,-1,&st,nullptr)!=SQLITE_OK){sqlite3_finalize(st);return rollback();}
+            sqlite3_bind_int64(st,1,oldRecord.id);const bool ok=sqlite3_step(st)==SQLITE_DONE;sqlite3_finalize(st);
+            if(!ok)return rollback();
+        }
+    } else {
+        st=nullptr;
+        if(sqlite3_prepare_v2(raw,"UPDATE SearchIndex SET filename=?1,path=?2,extension=?3 WHERE file_id=?4",-1,&st,nullptr)!=SQLITE_OK)
+            {sqlite3_finalize(st);return rollback();}
+        bindText(st,1,destination.filename);bindText(st,2,destination.path);bindText(st,3,destination.extension);
+        sqlite3_bind_int64(st,4,oldRecord.id);const bool ok=sqlite3_step(st)==SQLITE_DONE;sqlite3_finalize(st);
+        if(!ok)return rollback();
+    }
+    if(sqlite3_exec(raw,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK)return rollback();
+    return true;
+}
+
 bool FileRepository::getByPath(const QString& path, FileRecord& out) {
     sqlite3* raw = db_.raw();
     if (!raw) return false;

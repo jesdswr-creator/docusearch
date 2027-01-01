@@ -199,8 +199,6 @@ PreviewPane::PreviewPane(QWidget* parent) : QWidget(parent) {
     v->addWidget(extractedPanel, 1);
 
     // ---- Connections ----
-    connect(prevPageBtn_, &QPushButton::clicked, this, &PreviewPane::onPrevPage);
-    connect(nextPageBtn_, &QPushButton::clicked, this, &PreviewPane::onNextPage);
     connect(zoomInBtn_,   &QPushButton::clicked, this, &PreviewPane::onZoomIn);
     connect(zoomOutBtn_,  &QPushButton::clicked, this, &PreviewPane::onZoomOut);
     connect(copyBtn_,     &QPushButton::clicked, this, &PreviewPane::onCopyExtracted);
@@ -209,7 +207,6 @@ PreviewPane::PreviewPane(QWidget* parent) : QWidget(parent) {
     connect(openBtn_,     &QPushButton::clicked, this, &PreviewPane::onOpenClicked);
     connect(ocrBtn_,      &QPushButton::clicked, this, &PreviewPane::onOcrClicked);
     connect(moreBtn_,     &QPushButton::clicked, this, &PreviewPane::onMoreClicked);
-    connect(pageInput_,   &QLineEdit::returnPressed, this, &PreviewPane::onPageInputChanged);
 
     refreshIcons();
 }
@@ -256,7 +253,7 @@ void PreviewPane::setPageInfo(int currentPage, int totalPages) {
     currentPage_ = qMax(1, currentPage);
     totalPages_  = qMax(1, totalPages);
     if (currentPage_ > totalPages_) currentPage_ = totalPages_;
-    updatePageDisplay();
+
 }
 
 void PreviewPane::setDocumentText(const QString& text) {
@@ -292,7 +289,8 @@ void PreviewPane::clear() {
     currentDocumentText_.clear();
     currentPage_ = 1;
     totalPages_ = 1;
-    updatePageDisplay();
+    // This pane shows extracted text only. The separate FilePreviewPane
+    // owns visible PDF navigation; never access retired toolbar widgets.
 }
 
 void PreviewPane::onOpenClicked() {
@@ -301,22 +299,6 @@ void PreviewPane::onOpenClicked() {
 
 void PreviewPane::onOcrClicked() {
     if (!currentPath_.isEmpty()) emit ocrRequested(currentPath_);
-}
-
-void PreviewPane::onPrevPage() {
-    if (currentPage_ > 1) {
-        --currentPage_;
-        updatePageDisplay();
-        renderCurrentPage();
-    }
-}
-
-void PreviewPane::onNextPage() {
-    if (currentPage_ < totalPages_) {
-        ++currentPage_;
-        updatePageDisplay();
-        renderCurrentPage();
-    }
 }
 
 void PreviewPane::onZoomIn() {
@@ -427,31 +409,6 @@ void PreviewPane::onMoreClicked() {
     menu->deleteLater();
 }
 
-void PreviewPane::onPageInputChanged() {
-    bool ok = false;
-    const int p = pageInput_->text().toInt(&ok);
-    if (ok && p >= 1 && p <= totalPages_) {
-        currentPage_ = p;
-        updatePageDisplay();
-        renderCurrentPage();
-    } else {
-        updatePageDisplay();  // reset to current page
-    }
-}
-
-void PreviewPane::updatePageDisplay() {
-    pageInput_->setText(QString::number(currentPage_));
-    pageTotal_->setText(QString("/ %1").arg(totalPages_));
-    prevPageBtn_->setEnabled(currentPage_ > 1);
-    nextPageBtn_->setEnabled(currentPage_ < totalPages_);
-    // Show/hide page navigation for non-paged documents.
-    const bool isPaged = (currentExt_ == "pdf");
-    prevPageBtn_->setVisible(isPaged);
-    pageInput_->setVisible(isPaged);
-    pageTotal_->setVisible(isPaged);
-    nextPageBtn_->setVisible(isPaged);
-}
-
 void PreviewPane::updateZoomDisplay() {
     zoomLevel_->setText(QString::number(zoomPercent_) + "%");
 }
@@ -483,7 +440,7 @@ void PreviewPane::showPdfPreview() {
             totalPages_ = Constants::kMaxPdfPreviewPages;
         }
         currentPage_ = 1;
-        updatePageDisplay();
+
 
         // Render ALL pages and stack them vertically in the scroll area.
         // The user scrolls to see all pages instead of clicking next/prev.
@@ -562,7 +519,7 @@ void PreviewPane::showImagePreview(const QString& path) {
     pageImageLbl_->resize(pix.size());
     totalPages_ = 1;
     currentPage_ = 1;
-    updatePageDisplay();
+
 }
 
 void PreviewPane::showTextPreview(const QString& text) {

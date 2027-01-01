@@ -33,6 +33,7 @@ signals:
     // user can keep the dialog open and see changes take effect.
     void settingsApplied(const AppSettings& s);
     void settingsCommitRequested(const AppSettings& s);
+    void refreshIndexRequested();
 
     // Restore a validated snapshot transactionally; retain the old index on failure.
     void restoreRequested(const QString& backupZipPath);

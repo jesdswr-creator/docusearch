@@ -33,7 +33,6 @@
 #include <QLabel>
 #include <QTextEdit>
 #include <QTextBrowser>
-#include <QLineEdit>
 #include <QPushButton>
 #include <QPixmap>
 #include <QButtonGroup>
@@ -64,8 +63,6 @@ signals:
 private slots:
     void onOpenClicked();
     void onOcrClicked();
-    void onPrevPage();
-    void onNextPage();
     void onZoomIn();
     void onZoomOut();
     void onCopyExtracted();
@@ -74,16 +71,11 @@ private slots:
     void onFitClicked();
     void onRotateClicked();
     void onMoreClicked();
-    void onPageInputChanged();
 
 private:
     // Viewer header
     QLabel*    fileIconLbl_       = nullptr;
     QLabel*    viewerTitle_       = nullptr;
-    QPushButton* prevPageBtn_     = nullptr;
-    QLineEdit* pageInput_         = nullptr;
-    QLabel*    pageTotal_         = nullptr;
-    QPushButton* nextPageBtn_     = nullptr;
     QPushButton* zoomOutBtn_      = nullptr;
     QLabel*    zoomLevel_         = nullptr;
     QPushButton* zoomInBtn_       = nullptr;
@@ -117,7 +109,6 @@ private:
     QString searchQuery_;  // current search query for highlighting
     QButtonGroup* tabGroup_ = nullptr;
 
-    void updatePageDisplay();
     void updateZoomDisplay();
     void renderCurrentPage();
     void showTextPreview(const QString& text);
