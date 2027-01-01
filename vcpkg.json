@@ -1,6 +1,6 @@
 {
   "name": "docusearch",
-  "version-string": "1.8.0",
+  "version-string": "1.8.1",
   "description": "Offline Intelligent Document Search & OCR System for Windows",
   "dependencies": [
     {

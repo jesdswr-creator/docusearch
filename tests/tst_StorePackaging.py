@@ -25,7 +25,10 @@ class StorePackagingTest(unittest.TestCase):
                 info = zipfile.ZipInfo("fixture")
                 # Force raw member spelling; Windows ZipInfo constructor normalizes backslashes.
                 info.filename = info.orig_filename = name
-                z.writestr(info, "fictional fixture")
+                payload = ((ROOT / name).read_bytes() if name in m.LEGAL_SOURCE else
+                           b"Source revision: 0123456789012345678901234567890123456789\nQt version: 6.10.3\nQt architecture: win64_msvc2022_64\nQt vendor configuration:\nfixture\n" if name == "SOURCE-PROVENANCE.txt" else
+                           b"fictional fixture")
+                z.writestr(info, payload)
         return path
 
     def test_payload_allowlist(self):
@@ -34,8 +37,19 @@ class StorePackagingTest(unittest.TestCase):
         hashes = m.stage_payload(path, m.sha(path), dest)
         self.assertEqual(set(hashes), m.PAYLOAD)
         found = {x.relative_to(dest).as_posix() for x in dest.rglob("*") if x.is_file()}
-        self.assertEqual(found, m.PAYLOAD | {"PRIVACY.md", "THIRD-PARTY-NOTICES.md"})
+        self.assertEqual(found, m.PAYLOAD)
         self.assertTrue(m.OMIT.isdisjoint(found))
+
+    def test_licence_payload_is_required_and_exact(self):
+        self.assertTrue({"LICENSE", "licenses/GPL-3.0-only.txt", "licenses/LGPL-3.0-only.txt",
+                         "licenses/ONNX-Runtime-1.18.1/ThirdPartyNotices.txt",
+                         "licenses/PDFium-chromium-8044/licenses/pdfium.txt",
+                         "docs/LGPL-SOURCE-AND-RELINK.md"} <= m.PAYLOAD)
+        self.assertTrue({"dxcompiler.dll","dxil.dll","icuuc.dll"}.isdisjoint(m.PAYLOAD))
+        for missing in ("LICENSE", "licenses/GPL-3.0-only.txt", "SOURCE-PROVENANCE.txt"):
+            p = self.zip((m.PAYLOAD | m.OMIT) - {missing}, missing.split("/")[-1] + ".zip")
+            with self.assertRaises(ValueError):
+                m.stage_payload(p,m.sha(p),self.root/(missing.split("/")[-1]+"-stage"))
 
     def test_missing_and_extra_files_refused(self):
         for i, names in enumerate((m.PAYLOAD | m.OMIT | {"user.db"},

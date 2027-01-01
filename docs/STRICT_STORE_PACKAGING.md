@@ -1,4 +1,4 @@
-# Docu-Search 1.8.0: strict Store candidate packaging
+# Docu-Search 1.8.1: strict Store candidate packaging
 
 Use only the final successful Windows build artifact after the ground-test gate.
 Do not install or submit the unsigned output without separate approval. This is
@@ -28,7 +28,7 @@ python scripts/make_store_msix.py --portable <verified-portable.zip> --sha256 <s
   --sdk-manifest <SDKManifest.xml> --framework-appx <retail-x64.appx> `
   --msvc-toolset-version <exact-build-VCToolsVersion> `
   --makeappx <Windows-SDK-makeappx.exe> --signtool <Windows-SDK-signtool.exe> `
-  --output <new-output-directory\DocuSearch-1.8.0-x64.msix>
+  --output <new-output-directory\DocuSearch-1.8.1-x64.msix>
 ```
 
 The packager checks the exact 44-member tested preview ZIP allowlist; whitelists
@@ -39,7 +39,7 @@ source checkout. It validates ZIP hash, paths, CRC and SDK retail framework
 identity, signature and five x64 CRT DLL presence/version; the SDK's framework
 minimum must match the supplied package and the five DLL file versions must
 not predate the recorded build toolset. It preserves existing publisher,
-package identity, version 1.8.0.0, application ID and full-trust entry point,
+package identity, version 1.8.1.0, application ID and full-trust entry point,
 adds only the official Desktop VCLibs dependency to the staged manifest,
 generates the seven assets using the explicitly resolved project root, and
 uses strict MakeAppx pack and unpack. Every payload file is compared byte for

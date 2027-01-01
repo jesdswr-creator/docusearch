@@ -1,4 +1,4 @@
-"""Strict Store packager for the approved 1.8.0 Windows portable candidate.
+"""Strict Store packager for the approved 1.8.1 Windows portable candidate.
 No signing, installing, uploading, or repository operations. Requires an exact
 portable ZIP hash, Windows SDK MakeAppx and matching Microsoft Desktop VCLibs
 retail SDK. See docs/STRICT_STORE_PACKAGING.md.
@@ -20,7 +20,7 @@ NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 UAP = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
 NAME = "sarjeesm.Docu-Search"
 PUBLISHER = "CN=02492365-8E44-4C1F-96C4-D778A335ACC1"
-VERSION = "1.8.0.0"
+VERSION = "1.8.1.0"
 FRAMEWORK = "Microsoft.VCLibs.140.00.UWPDesktop"
 MICROSOFT = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
 CRT = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
@@ -34,12 +34,17 @@ models/bge-small-en-v1.5/tokenizer.json models/bge-small-en-v1.5/vocab.txt
 networkinformation/qnetworklistmanager.dll platforms/qwindows.dll
 sqldrivers/qsqlite.dll styles/qmodernwindowsstyle.dll themes/base.qss
 tls/qcertonlybackend.dll tls/qschannelbackend.dll
-docusearch_ocr_helper.exe DocuSearch.exe dxcompiler.dll dxil.dll FAQ.md HELP.md
-icuuc.dll libz.dll onnxruntime.dll pdfium.dll Qt6Concurrent.dll Qt6Core.dll
+docusearch_ocr_helper.exe DocuSearch.exe FAQ.md HELP.md
+libz.dll onnxruntime.dll pdfium.dll Qt6Concurrent.dll Qt6Core.dll
 Qt6Gui.dll Qt6Network.dll Qt6PrintSupport.dll Qt6Sql.dll Qt6Svg.dll Qt6Widgets.dll sqlite3.dll
 """.split())
+# All source-owned documentation and exact notice files are mandatory.
+LEGAL_SOURCE = {"LICENSE", "THIRD-PARTY-NOTICES.md", "PRIVACY.md",
+                "docs/LGPL-SOURCE-AND-RELINK.md", "docs/CUSTOM-LICENSE-TERMS.txt"}
+LEGAL_SOURCE |= {p.relative_to(ROOT).as_posix() for p in (ROOT / "licenses").rglob("*") if p.is_file()}
+PAYLOAD |= LEGAL_SOURCE | {"SOURCE-PROVENANCE.txt"}
 OMIT = {"docs/RELEASE_CHECKLIST.md", "scripts/download_bge_model.ps1",
-        "scripts/verify_setup.ps1", "Launch-1.8.0-RC.cmd",
+        "scripts/verify_setup.ps1", "Launch-1.8.1-RC.cmd",
         "PREVIEW-READ-ME.txt", "vc_redist.x64.exe"}
 ASSETS = {"StoreLogo.png": (50, 50), "Square44x44Logo.png": (44, 44),
           "Square71x71Logo.png": (71, 71), "Square150x150Logo.png": (150, 150),
@@ -83,8 +88,16 @@ def stage_payload(portable, expected_sha, stage):
             with z.open(members[name]) as src, target.open("xb") as dst:
                 while block := src.read(1024 * 1024):
                     dst.write(block)
-        for name in ("THIRD-PARTY-NOTICES.md", "PRIVACY.md"):
-            (stage / name).write_bytes((ROOT / name).read_bytes())
+        for name in LEGAL_SOURCE:
+            check(sha(stage / name) == sha(ROOT / name), "Licence/source documentation differs from repository: " + name)
+        provenance = (stage / "SOURCE-PROVENANCE.txt").read_text(encoding="utf-8-sig")
+        check(re.search(r"(?m)^Source revision: [a-f0-9]{40}\s*$", provenance) is not None,
+              "Missing exact source revision")
+        check("Qt version: 6.10.3" in provenance and "Qt architecture: win64_msvc2022_64" in provenance,
+              "Missing Qt version/build provenance")
+        check("Qt vendor configuration:" in provenance, "Missing vendor configuration information")
+        check(not any((stage / n).exists() for n in ("icuuc.dll", "dxcompiler.dll", "dxil.dll")),
+              "Unverified OS/SDK DLLs must not be redistributed")
     return {name: sha(stage / name) for name in sorted(PAYLOAD)}
 
 def framework_identity(sdk, appx):

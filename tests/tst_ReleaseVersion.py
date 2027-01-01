@@ -3,7 +3,7 @@ from pathlib import Path
 import re,json,xml.etree.ElementTree as ET
 root=Path(__file__).resolve().parents[1]
 def read(p): return (root/p).read_text(encoding='utf-8')
-version='1.8.0'
+version='1.8.1'
 full=version+'.0'
 checks=0
 def check(condition,name):

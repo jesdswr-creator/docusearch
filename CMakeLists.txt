@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.21)
 # win22/20260907.297) built the very same b829533 fine. Audited the two
 # image specs: VC tools identical (component 17.14.36510.44, MSVC runtime
 # 14.44.35211), CMake identical (3.22.1/3.31.5/4.1.2), PowerShell patch-only,
-# Qt pinned 6.10.3, ONNX pinned 1.18.1, PDFium v8193 headers+exports audited
+# Qt pinned 6.10.3, ONNX pinned 1.18.1, PDFium chromium/8044 headers+exports audited
 # against every FPDF* token the code uses, vcpkg stack ABI-consistent.
 # The ONLY moved part: the Windows 11 SDK 26100, serviced in place
 # (Windows SDK 10.1.26100.7705 -> 10.1.26100.9457; VS component
@@ -20,7 +20,7 @@ cmake_minimum_required(VERSION 3.21)
 set(CMAKE_SYSTEM_VERSION 10.0.22621.0 CACHE STRING "Windows SDK version" FORCE)
 
 project(DocuSearch
-    VERSION 1.8.0
+    VERSION 1.8.1
     DESCRIPTION "Offline Intelligent Document Search & OCR System"
     LANGUAGES CXX
 )

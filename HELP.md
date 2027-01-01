@@ -219,3 +219,7 @@ the documents themselves.
 To see this guide again, open **Help > Open Full Guide**.
 
 *Docu-Search 1.8 — Find the document you need, without sending it to a cloud service.*
+
+## Licences and source
+
+Docu-Search uses the Qt Toolkit 6.10.3 under LGPLv3. The full GPLv3, LGPLv3, BSD application licence and third-party notices are included in the application folder. See THIRD-PARTY-NOTICES.md, licenses and docs/LGPL-SOURCE-AND-RELINK.md. The corresponding app source and compatible-library rebuild instructions preserve your applicable open-source rights.

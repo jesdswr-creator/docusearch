@@ -138,6 +138,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $tgz = "$env:TEMP\pdfium.tgz"
           Invoke-WebRequest -Uri $url -OutFile $tgz -UseBasicParsing
+          if ((Get-FileHash $tgz -Algorithm SHA256).Hash -ne '78a17d9a5f14467631c26a3ac8741b27a0471ecc05bd6a119b523598160a0537') { throw 'PDFium release hash differs from notice provenance' }
           if (Test-Path $pdfiumRoot) { Remove-Item -Recurse -Force $pdfiumRoot }
           New-Item -ItemType Directory -Force -Path $pdfiumRoot | Out-Null
           tar -xzf $tgz -C $pdfiumRoot
@@ -256,6 +257,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           try {
             Invoke-WebRequest -Uri $ortUrl -OutFile $zipPath -UseBasicParsing -ErrorAction Stop
+            if ((Get-FileHash $zipPath -Algorithm SHA256).Hash -ne '53fb7226fe3cf16001afd1eae79e35f891a20e80bd686185d62ea878e6f9b1a6') { throw 'ONNX Runtime release hash differs from notice provenance' }
             Write-Host "Extracting to $ortRoot ..."
             if (Test-Path $ortRoot) { Remove-Item -Recurse -Force $ortRoot }
             Expand-Archive -Path $zipPath -DestinationPath $ortRoot -Force
@@ -394,6 +396,12 @@ jobs:
           $wdq = Join-Path $env:QtInstallDir "bin\windeployqt.exe"
           & $wdq --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-quick-import --compiler-runtime build\bin\Release\DocuSearch.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          # Windows supplies ICU. QtWidgets uses raster painting; do not
+          # redistribute SDK compiler binaries with unverified licence provenance.
+          foreach ($name in @('icuuc.dll','dxcompiler.dll','dxil.dll')) {
+            $unwanted = Join-Path 'build/bin/Release' $name
+            if (Test-Path $unwanted) { Remove-Item -LiteralPath $unwanted }
+          }
           # CRITICAL: windeployqt doesn't detect Qt6Sql dependency because
           # QSqlDatabase is loaded dynamically. We must add it manually.
           $qtBin = Join-Path $env:QtInstallDir "bin"
@@ -479,6 +487,28 @@ jobs:
           $dst = "build\bin\Release"
           New-Item -ItemType Directory -Path "$dst\scripts" -Force | Out-Null
           New-Item -ItemType Directory -Path "$dst\docs" -Force | Out-Null
+          foreach($file in @('LICENSE','THIRD-PARTY-NOTICES.md','PRIVACY.md')) {
+            Copy-Item -LiteralPath $file -Destination $dst -Force
+          }
+          Copy-Item -LiteralPath 'docs/LGPL-SOURCE-AND-RELINK.md','docs/CUSTOM-LICENSE-TERMS.txt' -Destination "$dst/docs" -Force
+          Copy-Item -LiteralPath 'licenses' -Destination $dst -Recurse -Force
+          $prov = Join-Path $dst 'SOURCE-PROVENANCE.txt'
+          $qtRoot = $env:QtInstallDir
+          $qmake = Join-Path $qtRoot 'bin/qmake.exe'
+          $qtVersion = (& $qmake -query QT_VERSION).Trim()
+          if ($LASTEXITCODE -or $qtVersion -ne '6.10.3') { throw 'Wrong Qt installation' }
+          @("Source revision: $env:GITHUB_SHA","Qt version: $qtVersion","Qt architecture: $env:QT_ARCH","Application compiler: $env:VCToolsVersion",
+            "Qt vendor configuration:","qmake -query:",(& $qmake -query)) | Set-Content -Encoding utf8 $prov
+          $configFiles = @(
+            Get-ChildItem -LiteralPath $qtRoot -File -Recurse -ErrorAction SilentlyContinue | Where-Object {
+              $_.Name -match '^config\.(opt|summary)(\..+)?$' -or $_.Name -in @('qconfig.pri','qt_lib_core.pri','qt_lib_svg.pri','qmodule.pri')
+            }
+          )
+          if (!$configFiles.Count) { throw 'No vendor Qt configuration metadata found' }
+          foreach($file in $configFiles) {
+            ("--- "+$file.FullName.Substring($qtRoot.Length)+" ---") | Add-Content -Encoding utf8 $prov
+            Get-Content -LiteralPath $file.FullName | Add-Content -Encoding utf8 $prov
+          }
 
           # Verify setup script (checks helper exe + Qt DLLs + Poppler)
           if (Test-Path "scripts\verify_setup.ps1") {
@@ -491,16 +521,9 @@ jobs:
             Copy-Item "docs\OCR_LICENSING.md" "$dst\docs\OCR_LICENSING.md" -Force
             Write-Host "Bundled docs/OCR_LICENSING.md"
           }
-          # PDFium license (BSD-3-style — from the pdfium-binaries archive)
-          if ($env:PDFIUM_ROOT) {
-            $pdfiumLic = Get-ChildItem -Path $env:PDFIUM_ROOT -Recurse -Include "LICENSE*","COPYING*","AUTHORS*" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($pdfiumLic) {
-              Copy-Item $pdfiumLic.FullName "$dst\docs\PDFIUM_LICENSE.txt" -Force
-              Write-Host "Bundled PDFium license as docs/PDFIUM_LICENSE.txt"
-            } else {
-              Write-Host "No license file inside PDFium archive - bundle one manually if redistributing"
-            }
-          }
+          # Verified distributor notice plus complete dependency licences
+          # already copied from the source-owned exact release notice bundle.
+          Copy-Item -LiteralPath 'licenses/PDFium-chromium-8044/LICENSE' "$dst\docs\PDFIUM_LICENSE.txt" -Force
           # User-facing help docs
           if (Test-Path "HELP.md") {
             Copy-Item "HELP.md" "$dst\HELP.md" -Force
@@ -536,10 +559,10 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'  # speed up Invoke-WebRequest
 
           $files = @(
-            @{ Name = "model.onnx";      Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model.onnx"; MinSize = 40MB },
-            @{ Name = "tokenizer.json";  Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json"; MinSize = 100KB },
-            @{ Name = "config.json";     Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/config.json";    MinSize = 100  },
-            @{ Name = "vocab.txt";       Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/vocab.txt";     MinSize = 100KB }
+            @{ Name = "model.onnx";      Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/onnx/model.onnx"; MinSize = 40MB },
+            @{ Name = "tokenizer.json";  Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/tokenizer.json"; MinSize = 100KB },
+            @{ Name = "config.json";     Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/config.json";    MinSize = 100  },
+            @{ Name = "vocab.txt";       Url = "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/vocab.txt";     MinSize = 100KB }
           )
 
           $maxRetries = 3
@@ -630,7 +653,7 @@ jobs:
             if (!(Test-Path (Join-Path $bin $name))) { throw "Missing bundle dependency: $name" }
           }
           $exe = Join-Path $bin 'DocuSearch.exe'
-          if ((Get-Item $exe).VersionInfo.FileVersion -ne '1.8.0.0') { throw 'Wrong executable version' }
+          if ((Get-Item $exe).VersionInfo.FileVersion -ne '1.8.1.0') { throw 'Wrong executable version' }
           $testProfile = Join-Path $env:RUNNER_TEMP ('docusearch-rc-smoke-'+$env:GITHUB_RUN_ID)
           New-Item -ItemType Directory -Path $testProfile -Force | Out-Null
           [IO.File]::WriteAllText((Join-Path $testProfile '.docusearch-acceptance-profile'),'DocuSearch isolated profile v1',[Text.UTF8Encoding]::new($false))
@@ -639,6 +662,9 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $settings 'DocuSearch.ini'),"[General]`nwelcomeDone=true`nmonitorFileChanges=false`ncloseConfirmAsk=false`n",[Text.UTF8Encoding]::new($false))
           $env:DOCUSEARCH_TEST_PROFILE = $testProfile
           Get-ChildItem (Resolve-Path "build\vcpkg_installed\x64-windows\bin").Path -Filter "*.dll" | Copy-Item -Destination $bin -Force
+          foreach($name in @('icuuc.dll','dxcompiler.dll','dxil.dll')) {
+            if (Test-Path (Join-Path $bin $name)) { throw "Unexpected redistributable: $name" }
+          }
           $p = Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
           try {
             $ready=$false
@@ -646,10 +672,13 @@ jobs:
               Start-Sleep -Seconds 1
               $p.Refresh()
               if ($p.HasExited) { throw "Application exited before a visible window: $($p.ExitCode)" }
-              if ($p.MainWindowTitle -match 'Docu-Search Preview 1.8.0 RC' -and $p.MainWindowHandle -ne 0) { $ready=$true; break }
+              if ($p.MainWindowTitle -match 'Docu-Search Preview 1.8.1 RC' -and $p.MainWindowHandle -ne 0) { $ready=$true; break }
             }
             if (!$ready) { throw 'No distinct RC main window within 90s' }
             Write-Host "Isolated RC main window appeared: $($p.MainWindowTitle)"
+            $icu = @($p.Modules | Where-Object {$_.ModuleName -ieq 'icuuc.dll'})
+            if ($icu.Count -ne 1 -or $icu[0].FileName -notlike "$env:windir\System32\*") { throw 'Qt did not load Windows ICU from System32' }
+            Write-Host "OS ICU confirmed: $($icu[0].FileName)"
             if (!$p.CloseMainWindow()) { throw 'Main window could not close' }
             if (!$p.WaitForExit(30000)) { throw 'Application failed to close gracefully' }
             if ($p.ExitCode -ne 0) { throw "Unexpected exit code $($p.ExitCode)" }
@@ -657,6 +686,12 @@ jobs:
             if (!$p.HasExited) { Stop-Process -Id $p.Id -Force } # disposable hosted runner test only
             Remove-Item Env:DOCUSEARCH_TEST_PROFILE -ErrorAction SilentlyContinue
           }
+
+      - name: Verify user-modified compatible Qt SVG library in disposable copy
+        shell: pwsh
+        run: |
+          & scripts/test-qt-relink.ps1 -QtRoot $env:QtInstallDir -AppBin (Resolve-Path 'build/bin/Release').Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build isolated portable test artifact
         shell: pwsh
@@ -678,14 +713,14 @@ jobs:
           start "" "%~dp0DocuSearch.exe"
           popd
           '@
-          [IO.File]::WriteAllText((Join-Path $staging 'Launch-1.8.0-RC.cmd'),$launcher,[Text.ASCIIEncoding]::new())
-          @('UNSIGNED preview test artifact; not a Store release.','Extract to a new writable test directory. Use Launch-1.8.0-RC.cmd; do not run DocuSearch.exe directly.','Do not add private documents unless you authorize local indexing. No production profile or MSIX installation is used.','CI cannot establish physical 4GB performance, GUI interaction completeness or Store upgrade safety.') | Set-Content (Join-Path $staging 'PREVIEW-READ-ME.txt')
+          [IO.File]::WriteAllText((Join-Path $staging 'Launch-1.8.1-RC.cmd'),$launcher,[Text.ASCIIEncoding]::new())
+          @('UNSIGNED preview test artifact; not a Store release.','Extract to a new writable test directory. Use Launch-1.8.1-RC.cmd; do not run DocuSearch.exe directly.','Do not add private documents unless you authorize local indexing. No production profile or MSIX installation is used.','CI cannot establish physical 4GB performance, GUI interaction completeness or Store upgrade safety.') | Set-Content (Join-Path $staging 'PREVIEW-READ-ME.txt')
           New-Item -ItemType Directory -Path dist -Force | Out-Null
-          $zip = "dist/DocuSearch-1.8.0-RC-$($env:GITHUB_SHA.Substring(0,7))-portable-test.zip"
+          $zip = "dist/DocuSearch-1.8.1-RC-$($env:GITHUB_SHA.Substring(0,7))-portable-test.zip"
           $unexpected = Get-ChildItem $staging -Recurse -File | Where-Object { $_.Name -match '\.(db|sqlite|sqlite3)(-wal|-shm)?$|\.pfx$|\.pem$|^docusearch\.ini$|^\.docusearch-acceptance-profile$' }
           if ($unexpected) { throw ('Unexpected private-state-looking file in staging: '+($unexpected.Name -join ', ')) }
           Compress-Archive -Path "$staging\*" -DestinationPath $zip -CompressionLevel Optimal
-          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip(); assert bad is None,bad; names={name.replace(chr(92),'/') for name in z.namelist()}; required={'DocuSearch.exe','docusearch_ocr_helper.exe','Launch-1.8.0-RC.cmd','pdfium.dll','onnxruntime.dll','models/bge-small-en-v1.5/model.onnx','models/bge-small-en-v1.5/vocab.txt'}; assert required<=names,required-names; print('ZIP CRC and required entries verified')" $zip
+          python -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); bad=z.testzip(); assert bad is None,bad; names={name.replace(chr(92),'/') for name in z.namelist()}; required={'DocuSearch.exe','docusearch_ocr_helper.exe','Launch-1.8.1-RC.cmd','pdfium.dll','onnxruntime.dll','models/bge-small-en-v1.5/model.onnx','models/bge-small-en-v1.5/vocab.txt'}; assert required<=names,required-names; print('ZIP CRC and required entries verified')" $zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash $zip -Algorithm SHA256 | Format-List | Out-File 'dist/sha256.txt'
           Get-FileHash (Join-Path $staging 'DocuSearch.exe'),(Join-Path $staging 'docusearch_ocr_helper.exe') -Algorithm SHA256 | Format-List | Out-File 'dist/sha256.txt' -Append
@@ -693,7 +728,7 @@ jobs:
       - name: Upload portable candidate only after all gates pass
         uses: actions/upload-artifact@v5
         with:
-          name: DocuSearch-1.8.0-RC-portable-test
+          name: DocuSearch-1.8.1-RC-portable-test
           path: dist/*
           if-no-files-found: error
           retention-days: 14
@@ -702,7 +737,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: DocuSearch-1.8.0-RC-diagnostics
+          name: DocuSearch-1.8.1-RC-diagnostics
           path: |
             source-checks.log
             configure-output.log

@@ -1,0 +1,983 @@
+[
+  {
+    "path": "cmake/3rdparty/extra-cmake-modules/qt_attribution.json",
+    "id": "extra-cmake-modules",
+    "name": "extra-cmake-modules",
+    "license": "BSD-3-Clause",
+    "qtParts": [
+      "tools"
+    ],
+    "copyright": "Copyright © 2011-2018 The KDE community",
+    "licenseFile": "COPYING-CMAKE-SCRIPTS",
+    "licenseFiles": null
+  },
+  {
+    "path": "cmake/3rdparty/kwin/qt_attribution.json",
+    "id": "kwin",
+    "name": "KWin",
+    "license": "BSD 3-Clause \"New\" or \"Revised\" License",
+    "qtParts": [
+      "tools"
+    ],
+    "copyright": [
+      "Copyright 2014 Alex Merry <alex.merry@kde.org>",
+      "Copyright 2014 Martin Gräßlin <mgraesslin@kde.org>",
+      "Copyright (c) 2006,2007 Laurent Montel, <montel@kde.org>"
+    ],
+    "licenseFile": "COPYING-CMAKE-SCRIPTS",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/D3D12MemoryAllocator/qt_attribution.json",
+    "id": "d3d12memoryallocator",
+    "name": "D3D12 Memory Allocator",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2019-2022 Advanced Micro Devices, Inc. All rights reserved.",
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/VulkanMemoryAllocator/qt_attribution.json",
+    "id": "vulkanmemoryallocator",
+    "name": "Vulkan Memory Allocator",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.",
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/android/qt_attribution.json",
+    "id": "android-native-style",
+    "name": "Native Style for Android",
+    "license": "Apache License 2.0",
+    "qtParts": null,
+    "copyright": "Copyright (C) 2005 The Android Open Source Project",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/blake2/qt_attribution.json",
+    "id": "blake2",
+    "name": "BLAKE2 (reference implementation)",
+    "license": "Creative Commons Zero v1.0 Universal or Apache License 2.0",
+    "qtParts": null,
+    "copyright": "Copyright 2012, Samuel Neves <sneves@dei.uc.pt>",
+    "licenseFile": "COPYING",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/double-conversion/qt_attribution.json",
+    "id": "doubleconversion",
+    "name": "Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright 2006-2012, the V8 project authors",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/easing/qt_attribution.json",
+    "id": "easing",
+    "name": "Easing Equations by Robert Penner",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2001 Robert Penner",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/emoji-segmenter/qt_attribution.json",
+    "id": "emoji-segmenter",
+    "name": "Emoji Segmenter",
+    "license": "Apache License 2.0",
+    "qtParts": null,
+    "copyright": "Copyright 2019 Google LLC",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/forkfd/qt_attribution.json",
+    "id": "forkfd",
+    "name": "forkfd",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (C) 2016 Intel Corporation\nCopyright (C) 2015 Klarälvdalens Datakonsult AB, a KDAB Group company, info@kdab.com",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/freetype/qt_attribution.json",
+    "id": "freetype",
+    "name": "Freetype 2",
+    "license": "Freetype Project License or GNU General Public License v2.0 only",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 2007-2014 Adobe Systems Incorporated",
+      "Copyright (c) 2004-2026 Albert Chin-A-Young",
+      "Copyright (c) 2018-2026 Armin Hasitzka, David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2000 Computing Research Labs, New Mexico State University",
+      "Copyright (c) 1996-2026 David Turner, Robert Wilhelm, Dominik Röttsches, and Werner Lemberg",
+      "Copyright (c) 2004-2026 David Turner, Robert Wilhelm, Werner Lemberg and George Williams",
+      "Copyright (c) 2022-2026 David Turner, Robert Wilhelm, Werner Lemberg, and Moazin Khatti",
+      "Copyright (c) 2008-2026 David Turner, Robert Wilhelm, Werner Lemberg, and suzuki toshiya",
+      "Copyright (c) 2003-2026 David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2005-2026 David Turner",
+      "Copyright (c) 2007-2026 Derek Clegg and Michael Toftdal",
+      "Copyright (c) 2007 Dmitry Timoshkov for Codeweavers",
+      "Copyright (c) 2001-2015 Francesco Zappa Nardelli",
+      "Copyright (c) 2005, 2007, 2008, 2013 George Williams",
+      "Copyright (c) 2013-2026 Google, Inc. Google Author(s) Behdad Esfahbod and Stuart Gill",
+      "Copyright (c) 2013-2022 Google, Inc.",
+      "Copyright (c) 2003 Huw D M Davies for Codeweavers",
+      "Copyright (c) 2010-2026 Joel Klinghed",
+      "Copyright (c) 1996-2026 Just van Rossum, David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2003-2026 Masatake YAMATO and Redhat K.K.",
+      "Copyright (c) 2004-2026 Masatake YAMATO, Redhat K.K, David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2019-2026 Nikhil Ramakrishnan, David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2009-2026 Oran Agra and Mickey Gabel",
+      "Copyright (c) 2007-2026 Rahul Bhalerao <rahul.bhalerao@redhat.com>",
+      "Copyright (c) 2002-2026 Roberto Alameda",
+      "Copyright (c) 2015-2026 Werner Lemberg",
+      "Copyright (c) 2004-2026 suzuki toshiya, Masatake YAMATO, Red Hat K.K., David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2019 nyorain",
+      "Copyright (c) 2022-2026 David Turner, Robert Wilhelm, Werner Lemberg, George Williams, and Dominik Röttsches",
+      "Copyright (C) 2009, 2023  Red Hat, Inc."
+    ],
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/freetype/qt_attribution.json",
+    "id": "freetype-zlib",
+    "name": "Freetype 2 - zlib",
+    "license": "zlib License",
+    "qtParts": null,
+    "copyright": "Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler",
+    "licenseFile": "ZLIB-LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/freetype/qt_attribution.json",
+    "id": "freetype-bdf",
+    "name": "Freetype 2 - Bitmap Distribution Format (BDF) support",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 2000 Computing Research Labs, New Mexico State University",
+      "Copyright (c) 2001-2014 Francesco Zappa Nardelli"
+    ],
+    "licenseFile": "BDF-LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/freetype/qt_attribution.json",
+    "id": "freetype-pcf",
+    "name": "Freetype 2 - Portable Compiled Format (PCF) support",
+    "license": "MIT License and MIT Open Group variant",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 2001, 2012 David Turner, Robert Wilhelm, and Werner Lemberg",
+      "Copyright (c) 2000-2014 Francesco Zappa Nardelli",
+      "Copyright (c) 1990, 1994, 1998 The Open Group"
+    ],
+    "licenseFile": "PCF-LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/gradle/qt_attribution.json",
+    "id": "android-gradle-wrapper",
+    "name": "Gradle wrapper",
+    "license": "Apache License 2.0",
+    "qtParts": [
+      "tools"
+    ],
+    "copyright": "Copyright (C) 2024 Gradle Inc.",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/harfbuzz-ng/qt_attribution.json",
+    "id": "harfbuzz-ng",
+    "name": "HarfBuzz-NG",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright © 2010-2022  Google, Inc.",
+      "Copyright © 2015-2020  Ebrahim Byagowi",
+      "Copyright © 2019,2020  Facebook, Inc.",
+      "Copyright © 2012,2015  Mozilla Foundation",
+      "Copyright © 2011  Codethink Limited",
+      "Copyright © 2008,2010  Nokia Corporation and/or its subsidiary(-ies)",
+      "Copyright © 2009  Keith Stribley",
+      "Copyright © 2011  Martin Hosken and SIL International",
+      "Copyright © 2007  Chris Wilson",
+      "Copyright © 2005,2006,2020,2021,2022,2023  Behdad Esfahbod",
+      "Copyright © 2004,2007,2008,2009,2010,2013,2021,2022,2023  Red Hat, Inc.",
+      "Copyright © 1998-2005  David Turner and Werner Lemberg",
+      "Copyright © 2016  Igalia S.L.",
+      "Copyright © 2022  Matthias Clasen",
+      "Copyright © 2018,2021  Khaled Hosny",
+      "Copyright © 2018,2019,2020  Adobe, Inc",
+      "Copyright © 2013-2015  Alexei Podtelezhnikov"
+    ],
+    "licenseFile": "COPYING",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/icc/qt_attribution.json",
+    "id": "icc-srgb-color-profile",
+    "name": "sRGB color profile icc file",
+    "license": "International Color Consortium License",
+    "qtParts": null,
+    "copyright": "Copyright International Color Consortium, 2015",
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/libjpeg/qt_attribution.json",
+    "id": "libjpeg",
+    "name": "LibJPEG-turbo",
+    "license": "Independent JPEG Group License and BSD 3-Clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": null,
+    "licenseFile": null,
+    "licenseFiles": [
+      "LICENSE",
+      "ijg-license.txt"
+    ]
+  },
+  {
+    "path": "src/3rdparty/libpng/qt_attribution.json",
+    "id": "libpng",
+    "name": "LibPNG",
+    "license": "libpng License and PNG Reference Library version 2",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 1995-2026 The PNG Reference Library Authors",
+      "Copyright (c) 2000-2026 Cosmin Truta",
+      "Copyright (c) 1998-2018 Glenn Randers-Pehrson",
+      "Copyright (c) 1996-1997 Andreas Dilger",
+      "Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.",
+      "Copyright (c) 2000-2017 Simon-Pierre Cadieux",
+      "Copyright (c) 2000-2017 Eric S. Raymond",
+      "Copyright (c) 2000-2017 Mans Rullgard",
+      "Copyright (c) 2000-2017 Gilles Vollant",
+      "Copyright (c) 2000-2017 James Yu",
+      "Copyright (c) 2000-2017 Mandar Sahastrabuddhe",
+      "Copyright (c) 1998-2000 Tom Lane",
+      "Copyright (c) 1998-2000 Willem van Schaik",
+      "Copyright (c) 1996-1997 John Bowler",
+      "Copyright (c) 1996-1997 Kevin Bracey",
+      "Copyright (c) 1996-1997 Sam Bushell",
+      "Copyright (c) 1996-1997 Magnus Holmgren",
+      "Copyright (c) 1996-1997 Greg Roelofs",
+      "Copyright (c) 1996-1997 Tom Tanner",
+      "Copyright (c) 1995-1996 Dave Martindale",
+      "Copyright (c) 1995-1996 Paul Schmidt",
+      "Copyright (c) 1995-1996 Tim Wegner"
+    ],
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/libpsl/qt_attribution.json",
+    "id": "psl-data",
+    "name": "The Public Suffix List",
+    "license": "Mozilla Public License 2.0",
+    "qtParts": null,
+    "copyright": "The list was originally provided by Jo Hermans <jo.hermans@gmail.com>.\nIt is now maintained on github (https://github.com/publicsuffix/list).",
+    "licenseFile": "PSL-LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/libpsl/qt_attribution.json",
+    "id": "libpsl",
+    "name": "libpsl - C library to handle the Public Suffix List",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright 2014-2016 The Chromium Authors. All rights reserved.",
+    "licenseFile": "src/LICENSE.chromium",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/md4/qt_attribution.json",
+    "id": "md4",
+    "name": "MD4",
+    "license": "Public Domain",
+    "qtParts": null,
+    "copyright": "Written by Alexander Peslyak - better known as Solar Designer <solar@openwall.com> - in 2001, and placed in the public domain. There's absolutely no warranty.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/md4c/qt_attribution.json",
+    "id": "md4c",
+    "name": "MD4C",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2016-2024 Martin Mitáš",
+    "licenseFile": "LICENSE.md",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/md5/qt_attribution.json",
+    "id": "md5",
+    "name": "MD5",
+    "license": "Public Domain",
+    "qtParts": null,
+    "copyright": "Written by Colin Plumb in 1993, no copyright is claimed. Ian Jackson <ian@chiark.greenend.org.uk>.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/pcre2/qt_attribution.json",
+    "id": "pcre2",
+    "name": "PCRE2",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License with PCRE2 binary-like Packages Exception",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 1997-2007 University of Cambridge",
+      "Copyright (c) 2007-2024 Philip Hazel",
+      "Copyright (c) 2010-2024 Zoltan Herczeg"
+    ],
+    "licenseFile": "LICENCE.md",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/pcre2/qt_attribution.json",
+    "id": "pcre2-sljit",
+    "name": "PCRE2 - Stack-less Just-In-Time Compiler",
+    "license": "BSD 2-clause \"Simplified\" License",
+    "qtParts": null,
+    "copyright": "Copyright Zoltan Herczeg",
+    "licenseFile": "LICENSE-SLJIT",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/pixman/qt_attribution.json",
+    "id": "pixman",
+    "name": "Pixman",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2009 Nokia Corporation",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/rfc6234/qt_attribution.json",
+    "id": "rfc6234",
+    "name": "Secure Hash Algorithms SHA-384 and SHA-512",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2011 IETF Trust and the persons identified as authors of the code.",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/sha1/qt_attribution.json",
+    "id": "sha1",
+    "name": "Secure Hash Algorithm SHA-1",
+    "license": "Public Domain",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) Dominik Reichl <dominik.reichl@t-online.de>",
+      "Copyright (C) 2016 The Qt Company Ltd"
+    ],
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/sha3/qt_attribution.json",
+    "id": "sha3_endian",
+    "name": "Secure Hash Algorithm SHA-3 - brg_endian",
+    "license": "BSD 2-clause \"Simplified\" License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 1998-2013, Brian Gladman, Worcester, UK. All rights reserved.",
+    "licenseFile": "BRG_ENDIAN_LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/sha3/qt_attribution.json",
+    "id": "sha3_keccak",
+    "name": "Secure Hash Algorithm SHA-3 - Keccak",
+    "license": "Creative Commons Zero v1.0 Universal",
+    "qtParts": null,
+    "copyright": "Guido Bertoni, Joan Daemen, Michaël Peeters and Gilles Van Assche.\nTo the extent possible under law, the implementers have waived all copyright\nand related or neighboring rights to the source code in this file.",
+    "licenseFile": "CC0_LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/siphash/qt_attribution.json",
+    "id": "siphash",
+    "name": "SipHash Algorithm",
+    "license": "Creative Commons Zero v1.0 Universal",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2012-2014 Jean-Philippe Aumasson",
+      "Copyright (C) 2012-2014 Daniel J. Bernstein <djb@cr.yp.to>",
+      "Copyright (C) 2016 Intel Corporation"
+    ],
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/sqlite/qt_attribution.json",
+    "id": "sqlite",
+    "name": "SQLite",
+    "license": "SQLite Blessing",
+    "qtParts": null,
+    "copyright": "The authors disclaim copyright to the source code. However, a license can be obtained if needed.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/tinycbor/qt_attribution.json",
+    "id": "tinycbor",
+    "name": "TinyCBOR",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (C) 2015-2025 Intel Corporation",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wasm/qt_attribution.json",
+    "id": "dejayvu",
+    "name": "DejaVu Fonts",
+    "license": "Bitstream Vera Font License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 2003 by Bitstream, Inc",
+      "Copyright (c) 2006 by Tavmjong Bah",
+      "(c) American Mathematical Society"
+    ],
+    "licenseFile": "DEJAVU-LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/appmenu/qt_attribution.json",
+    "id": "appmenu",
+    "name": "Wayland KDE DBus Menu Protocol",
+    "license": "GNU Lesser General Public License 2.1 or later",
+    "qtParts": null,
+    "copyright": "Copyright 2017 David Edmundson",
+    "licenseFile": "LGPL-2.1-or-later.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/color-management/qt_attribution.json",
+    "id": "wayland-color-management-protocol",
+    "name": "Wayland Color Management Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright 2019 Sebastian Wick\nCopyright 2019 Erwin Burema\nCopyright 2020 AMD\nCopyright 2020-2024 Collabora, Ltd.\nCopyright 2024 Xaver Hugl\nCopyright 2022-2025 Red Hat, Inc.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/fractional-scale/qt_attribution.json",
+    "id": "fractional-scale-v1",
+    "name": "Wayland Fractional Scale Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2022 Kenny Levinsen",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/fullscreen-shell/qt_attribution.json",
+    "id": "wayland-fullscreen-protocol",
+    "name": "Wayland Fullscreen Shell Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2016 Yong Bakos\nCopyright © 2015 Jason Ekstrand\nCopyright © 2015 Jonas Ådahl",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/linux-dmabuf/qt_attribution.json",
+    "id": "wayland-linux-dmabuf-unstable-v1",
+    "name": "Wayland Linux Dmabuf Unstable V1 Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2014, 2015 Collabora, Ltd.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/pointer-gestures/qt_attribution.json",
+    "id": "wayland-pointer-gestures-protocol",
+    "name": "Wayland Pointer Gestures Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2015, 2016 Red Hat",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/pointer-warp/qt_attribution.json",
+    "id": "wayland-pointer-warp-protocol",
+    "name": "Wayland Pointer Warp Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2024 Neal Gompa\nCopyright © 2024 Xaver Hugl\nCopyright © 2024 Matthias Klumpp\nCopyright © 2024 Vlad Zahorodnii",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/presentation-time/qt_attribution.json",
+    "id": "presentation-time.xml",
+    "name": "Presentation Time Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2013, 2014 Collabora, Ltd.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/scaler/qt_attribution.json",
+    "id": "wayland-scaler-protocol",
+    "name": "Wayland Scaler Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2013-2014 Collabora, Ltd.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/tablet/qt_attribution.json",
+    "id": "wayland-tablet-protocol",
+    "name": "Wayland Tablet Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright 2014 © Stephen \"Lyude\" Chandler Paul\nCopyright 2015-2016 © Red Hat, Inc.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/text-input/v1/qt_attribution.json",
+    "id": "wayland-text-input-unstable-v1",
+    "name": "Wayland Text Input Protocol v1",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2012, 2013 Intel Corporation",
+    "licenseFile": "../../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/text-input/v2/qt_attribution.json",
+    "id": "wayland-text-input-unstable-v2",
+    "name": "Wayland Text Input Protocol v2",
+    "license": "HPND License",
+    "qtParts": null,
+    "copyright": "Copyright © 2012, 2013 Intel Corporation\nCopyright © 2015, 2016 Jan Arne Petersen",
+    "licenseFile": "HPND_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/text-input/v3/qt_attribution.json",
+    "id": "wayland-text-input-unstable-v3",
+    "name": "Wayland Text Input Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2012, 2013 Intel Corporation\nCopyright © 2015, 2016 Jan Arne Petersen\nCopyright © 2017, 2018 Red Hat, Inc.\nCopyright © 2018       Purism SPC",
+    "licenseFile": "../../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/viewporter/qt_attribution.json",
+    "id": "wayland-viewporter-protocol",
+    "name": "Wayland Viewporter Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2013-2016 Collabora, Ltd.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/wayland/qt_attribution.json",
+    "id": "wayland-protocol",
+    "name": "Wayland Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2008-2011 Kristian Høgsberg\nCopyright © 2010-2011 Intel Corporation\nCopyright © 2012-2013 Collabora, Ltd.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/wl-eglstream/qt_attribution.json",
+    "id": "wayland-eglstream-controller",
+    "name": "Wayland EGLStream Controller Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2017, NVIDIA CORPORATION. All rights reserved.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/wlr-data-control/qt_attribution.json",
+    "id": "wlr-data-control-unstable-v1-protocol",
+    "name": "Wlr Data Control Unstable V1 Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2018 Simon Ser\nCopyright © 2019 Ivan Molodetskikht",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/wp-primary-selection/qt_attribution.json",
+    "id": "wayland-primary-selection-protocol",
+    "name": "Wayland Primary Selection Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2015, 2016 Red Hat",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-activation/qt_attribution.json",
+    "id": "wayland-xdg-activation",
+    "name": "Wayland xdg-activation Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2020 Aleix Pol Gonzalez &lt;aleixpol@kde.org&gt;\nCopyright © 2020 Carlos Garnacho &lt;carlosg@gnome.org&gt;",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-decoration/qt_attribution.json",
+    "id": "wayland-xdg-decoration-protocol",
+    "name": "Wayland xdg-decoration Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2018 Simon Ser",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-dialog/qt_attribution.json",
+    "id": "xdg-dialog-v1",
+    "name": "Wayland Dialog Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2023 Carlos Garnacho",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-foreign/qt_attribution.json",
+    "id": "xdg-foreign-unstable-v2",
+    "name": "Wayland XDG Foreign Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2015-2016 Red Hat Inc.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-output/qt_attribution.json",
+    "id": "wayland-xdg-output-protocol",
+    "name": "Wayland XDG Output Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2017 Red Hat Inc.",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-shell/qt_attribution.json",
+    "id": "wayland-xdg-shell-protocol",
+    "name": "Wayland XDG Shell Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2008-2013 Kristian Høgsberg\nCopyright © 2013      Rafael Antognolli\nCopyright © 2013      Jasper St. Pierre\nCopyright © 2010-2013 Intel Corporation\nCopyright © 2015-2017 Samsung Electronics Co., Ltd\nCopyright © 2015-2017 Red Hat Inc.\n",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-system-bell/qt_attribution.json",
+    "id": "wayland-xdg-system-bell-protocol",
+    "name": "Wayland XDG System Bell Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2016, 2023 Red Hat\n",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wayland/protocols/xdg-toplevel-icon/qt_attribution.json",
+    "id": "wayland-xdg-toplevel-icon-protocol",
+    "name": "Wayland xdg-toplevel-icon Protocol",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright © 2024 Matthias Klumpp 2024 David Edmundson",
+    "licenseFile": "../MIT_LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/wintab/qt_attribution.json",
+    "id": "wintab",
+    "name": "Wintab API",
+    "license": "LCS-Telegraphics License",
+    "qtParts": null,
+    "copyright": "Copyright 1991-1998 by LCS/Telegraphics.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/xcb/qt_attribution.json",
+    "id": "xcb-xinput",
+    "name": "XCB-XInput",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2001-2006 Bart Massey, Jamey Sharp, and Josh Triplett.",
+      "Copyright (C) 2006 Peter Hutterer",
+      "Copyright (C) 2013 Daniel Martin"
+    ],
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/3rdparty/zlib/qt_attribution.json",
+    "id": "zlib",
+    "name": "Data Compression Library (zlib)",
+    "license": "zlib License",
+    "qtParts": null,
+    "copyright": "(C) 1995-2026 Jean-loup Gailly and Mark Adler",
+    "licenseFile": "LICENSE",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/corelib/global/qt_attribution.json",
+    "id": "tlexpected",
+    "name": "tl::expected",
+    "license": "Creative Commons Zero v1.0 Universal",
+    "qtParts": null,
+    "copyright": "To the extent possible under law, Sy Brand has waived all copyright and related or neighboring rights to the expected library. This work is published from: United Kingdom.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/corelib/kernel/qt_attribution.json",
+    "id": "qeventdispatcher_cf",
+    "name": "QEventDispatcher on macOS",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2007-2008, Apple, Inc.",
+    "licenseFile": "LICENSE.QEVENTDISPATCHER_CF.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/corelib/mimetypes/3rdparty/qt_attribution.json",
+    "id": "tika-mimetypes",
+    "name": "Apache Tika MimeType Definitions",
+    "license": "Apache License 2.0",
+    "qtParts": null,
+    "copyright": "Copyright 2026 The Apache Software Foundation",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/corelib/text/qt_attribution.json",
+    "id": "unicode-character-database",
+    "name": "Unicode Character Database (UCD)",
+    "license": "Unicode License Agreement - Data Files and Software (2016)",
+    "qtParts": null,
+    "copyright": "Copyright (C) 1991-2025 Unicode, Inc.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/corelib/text/qt_attribution.json",
+    "id": "unicode-cldr",
+    "name": "Unicode Common Locale Data Repository (CLDR)",
+    "license": "Unicode License v3",
+    "qtParts": null,
+    "copyright": "Copyright (C) 2004-2025 Unicode, Inc.",
+    "licenseFile": null,
+    "licenseFiles": null
+  },
+  {
+    "path": "src/dbus/qt_attribution.json",
+    "id": "libdbus-1-headers",
+    "name": "libdbus-1 headers",
+    "license": "Academic Free License v2.1, or GNU General Public License v2.0 or later",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2002, 2003 CodeFactory AB",
+      "Copyright (C) 2004, 2005 Red Hat, Inc."
+    ],
+    "licenseFile": "LICENSE.LIBDBUS-1.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/opengl/qt_attribution.json",
+    "id": "opengl-headers",
+    "name": "OpenGL Headers",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2013-2014 The Khronos Group Inc.",
+    "licenseFile": "LICENSE.KHRONOS.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/opengl/qt_attribution.json",
+    "id": "opengl-es2-headers",
+    "name": "OpenGL ES 2 Headers",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2013-2014 The Khronos Group Inc.",
+    "licenseFile": "LICENSE.KHRONOS.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/painting/qt_attribution.json",
+    "id": "grayraster",
+    "name": "Anti-aliasing rasterizer from FreeType 2",
+    "license": "Freetype Project License or GNU General Public License v2.0 only",
+    "qtParts": null,
+    "copyright": "Copyright 2000-2016 by David Turner, Robert Wilhelm, and Werner Lemberg.",
+    "licenseFile": "../../3rdparty/freetype/LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/painting/qt_attribution.json",
+    "id": "smooth-scaling-algorithm",
+    "name": "Smooth Scaling Algorithm",
+    "license": "BSD 2-clause \"Simplified\" License and Imlib2 License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2004, 2005 Daniel M. Duley.",
+      "(C) Carsten Haitzler and various contributors.",
+      "(C) Willem Monsuwe <willem@stack.nl>"
+    ],
+    "licenseFile": "LICENSE.QIMAGETRANSFORM.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/painting/qt_attribution.json",
+    "id": "xserverhelper",
+    "name": "X Server helper",
+    "license": "X11 License and Historical Permission Notice and Disclaimer",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 1987, 1988 X Consortium",
+      "Copyright 1987, 1988 by Digital Equipment Corporation, Maynard, Massachusetts."
+    ],
+    "licenseFile": "LICENSE.XCONSORTIUM.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/rhi/qt_attribution.json",
+    "id": "rhi-miniengine-d3d12-mipmap",
+    "name": "Mipmap generator for D3D12",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2015 Microsoft",
+    "licenseFile": "LICENSE.MiniEngine.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/text/qt_attribution.json",
+    "id": "aglfn",
+    "name": "Adobe Glyph List For New Fonts",
+    "license": "BSD 3-Clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright 2002, 2003, 2005, 2006, 2008, 2010, 2015 Adobe Systems",
+    "licenseFile": "LICENSE.AGLFN.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/gui/vulkan/qt_attribution.json",
+    "id": "vulkan-xml-spec",
+    "name": "Vulkan API Registry",
+    "license": "Apache License 2.0 or MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2015-2025 The Khronos Group Inc.",
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/plugins/platforms/cocoa/qt_attribution.json",
+    "id": "cocoa-platform-plugin",
+    "name": "Cocoa Platform Plugin",
+    "license": "BSD 3-clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2007-2008, Apple, Inc.",
+    "licenseFile": "LICENSE.COCOA.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/testinternal/3rdparty/cmake/qt_attribution.json",
+    "id": "cmake-runcmake-test-modules",
+    "name": "cmake-runcmake-test-modules",
+    "license": "BSD 3-Clause \"New\" or \"Revised\" License",
+    "qtParts": null,
+    "copyright": "Copyright © 2000-2024 Kitware, Inc. and Contributors",
+    "licenseFile": "Copyright.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/testlib/3rdparty/catch2/qt_attribution.json",
+    "id": "catch2",
+    "name": "Catch2",
+    "license": "Boost Software License 1.0",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2022 Two Blue Cubes Ltd. All rights reserved.",
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/testlib/3rdparty/cycle/qt_attribution.json",
+    "id": "cycle",
+    "name": "Cycle",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (c) 2003, 2007-14 Matteo Frigo",
+      "Copyright (c) 2003, 2007-14 Massachusetts Institute of Technology"
+    ],
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/testlib/3rdparty/linux/qt_attribution.json",
+    "id": "linuxperf",
+    "name": "Linux Performance Events",
+    "license": "GNU General Public License v2.0 only with Linux Syscall Note",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2008-2009, Thomas Gleixner <tglx@linutronix.de>",
+      "Copyright (C) 2008-2011, Red Hat, Inc., Ingo Molnar",
+      "Copyright (C) 2008-2011, Red Hat, Inc., Peter Zijlstra"
+    ],
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "src/testlib/3rdparty/valgrind/qt_attribution.json",
+    "id": "valgrind",
+    "name": "Valgrind",
+    "license": "BSD 4-clause \"Original\" or \"Old\" License",
+    "qtParts": null,
+    "copyright": [
+      "Copyright (C) 2000-2017 Julian Seward",
+      "Copyright (C) 2003-2017 Josef Weidendorfer."
+    ],
+    "licenseFile": "LICENSE.txt",
+    "licenseFiles": null
+  },
+  {
+    "path": "util/gradientgen/qt_attribution.json",
+    "id": "webgradients",
+    "name": "WebGradients",
+    "license": "MIT License",
+    "qtParts": null,
+    "copyright": "Copyright (c) 2017 itmeo",
+    "licenseFile": "LICENSE.WEBGRADIENTS.txt",
+    "licenseFiles": null
+  }
+]

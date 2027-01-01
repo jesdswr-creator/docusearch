@@ -1,4 +1,4 @@
-name: Docu-Search 1.8.0 MSIX packaging diagnostic (not release)
+name: Docu-Search 1.8.1 MSIX packaging diagnostic (not release)
 
 on:
   workflow_dispatch:
@@ -68,7 +68,7 @@ jobs:
       - name: Download exact successful main portable artifact
         uses: actions/download-artifact@v4
         with:
-          name: DocuSearch-1.8.0-RC-portable-test
+          name: DocuSearch-1.8.1-RC-portable-test
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
           repository: jesdswr-creator/docusearch
@@ -152,11 +152,12 @@ jobs:
           spec=importlib.util.spec_from_file_location('pack',root/'scripts/make_store_msix.py')
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           stage=pathlib.Path(os.environ['DIAG_WORK'])/'stage'
-          p=root/'input'/f"DocuSearch-1.8.0-RC-{os.environ['DIAG_RUNTIME_SHA'][:7]}-portable-test.zip"
+          p=root/'input'/f"DocuSearch-1.8.1-RC-{os.environ['DIAG_RUNTIME_SHA'][:7]}-portable-test.zip"
           original=m.stage_payload(p,os.environ['DIAG_PORTABLE_SHA'],stage)
-          assert len(original)==38
+          assert set(original)==m.PAYLOAD
           # The guide in the strict build must be the exact current guide.
           assert original['HELP.md']==m.sha(root/'HELP.md')==m.sha(stage/'HELP.md')
+          assert ('Source revision: '+os.environ['DIAG_RUNTIME_SHA']) in (stage/'SOURCE-PROVENANCE.txt').read_text(encoding='utf-8-sig')
           assert all(m.sha(stage/n)==h for n,h in original.items())
           print('Portable SHA256:',m.sha(p),'Guide SHA256:',original['HELP.md'])
           framework=pathlib.Path(os.environ['DIAG_FRAMEWORK'])
@@ -209,7 +210,7 @@ jobs:
                               if bad:missing.append((p.name,dep,sorted(bad)))
               print('Direct CRT imports:', total, 'missing:',missing)
               assert not missing
-          print('Exact runtime bytes and 38 allowlisted payload files verified; SDK dependency',version)
+          print('Exact runtime bytes and all allowlisted payload/licence files verified; SDK dependency',version)
           '@ | python -
           if ($LASTEXITCODE) { throw 'Diagnostic staging / PE check failed' }
           powershell.exe -NoProfile -NonInteractive -File scripts/generate-msix-assets.ps1 -OutDir "$env:DIAG_WORK\stage\assets" -ProjectRoot (Get-Location).Path
@@ -220,9 +221,9 @@ jobs:
         shell: pwsh
         run: |
           $stage = Join-Path $env:DIAG_WORK 'stage'
-          $candidate = Join-Path $env:DIAG_WORK 'DIAGNOSTIC-ONLY-DocuSearch-1.8.0-x64.msix'
+          $candidate = Join-Path $env:DIAG_WORK 'DIAGNOSTIC-ONLY-DocuSearch-1.8.1-x64.msix'
           if ($env:DIAG_PREEXISTING_SHA) {
-            $prior = 'prior-diagnostic/DIAGNOSTIC-ONLY-DocuSearch-1.8.0-x64.msix'
+            $prior = 'prior-diagnostic/DIAGNOSTIC-ONLY-DocuSearch-1.8.1-x64.msix'
             if ((Get-FileHash $prior -Algorithm SHA256).Hash -ne $env:DIAG_PREEXISTING_SHA) { throw 'Previously validated unsigned candidate hash mismatch' }
             Copy-Item -LiteralPath $prior -Destination $candidate
             Write-Host "Testing exact previous unsigned candidate: $env:DIAG_PREEXISTING_SHA"
@@ -282,7 +283,7 @@ jobs:
             if ($LASTEXITCODE) { throw 'Diagnostic package signature failed' }
             Add-AppxPackage -Path $signed -DependencyPath $env:DIAG_FRAMEWORK
             $installed = Get-AppxPackage -Name 'sarjeesm.Docu-Search'
-            if (!$installed -or $installed.Version.ToString() -ne '1.8.0.0') { throw 'Diagnostic package did not install with exact version' }
+            if (!$installed -or $installed.Version.ToString() -ne '1.8.1.0') { throw 'Diagnostic package did not install with exact version' }
             Add-Type -TypeDefinition @'
           using System;
           using System.Runtime.InteropServices;
@@ -365,6 +366,10 @@ jobs:
             $onnx = @($p.Modules | Where-Object {$_.ModuleName -ieq 'onnxruntime.dll'})
             if ($onnx.Count -ne 1 -or $onnx[0].FileName -ne (Join-Path $installed.InstallLocation 'onnxruntime.dll')) { throw 'Bundled ONNX module not confirmed' }
             Write-Host "Actual bundled ONNX module: $($onnx[0].FileName)"
+            $icu = @($p.Modules | Where-Object {$_.ModuleName -ieq 'icuuc.dll'})
+            if ($icu.Count -ne 1 -or $icu[0].FileName -notlike "$env:windir\System32\*") { throw 'Packaged Qt did not load operating-system ICU' }
+            Write-Host "Packaged OS ICU confirmed: $($icu[0].FileName)"
+
             Write-Host 'Packaged main wiring, model/tokenizer, AI service and OCR helper availability established; OCR processing itself tested in native suites, not this package diagnostic.'
             Write-Host 'WACK not claimed: Microsoft documents supported Windows 11 client test prerequisites; this is Windows Server.'
             Write-Host 'DIAGNOSTIC readiness only; official version compatibility and full clean-machine functional tests still required.'

@@ -17,11 +17,11 @@
 #   # needed for Store submission — the Partner Center values Microsoft
 #   # assigned for the reserved name "Docu-Search" (2026-12-16) are the
 #   # defaults below:
-#   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.8.0-portable.zip
+#   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.8.1-portable.zip
 #
 #   # For local sideloading, add signing (self-signed cert, created for
 #   # you — its CN matches the manifest Publisher automatically):
-#   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.8.0-portable.zip -Sign
+#   .\scripts\make-msix.ps1 -PortableZip .\DocuSearch-1.8.1-portable.zip -Sign
 #
 # Output: dist\DocuSearch-<version>-x64.msix
 # Version is read from project(VERSION) in CMakeLists.txt (same single

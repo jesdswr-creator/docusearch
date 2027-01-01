@@ -1,0 +1,25 @@
+DOCU-SEARCH PUBLISHER LICENCE TERMS
+
+The Docu-Search application source and publisher-owned portions are
+licensed under the BSD 3-Clause License, a full copy of which accompanies
+the application. This permits personal and commercial use, modification,
+and redistribution, subject to the copyright notice, conditions and
+disclaimer. Store delivery may be paid; payment does not restrict rights
+granted by applicable open-source licences. Store usage rights are no
+more restrictive than the applicable Microsoft Store Usage Rules.
+
+The application dynamically links to Qt 6.10.3 under GNU LGPLv3.
+Full LGPLv3 and GPLv3 texts accompany it. Other components remain under
+their respective licences, as described in THIRD-PARTY-NOTICES.md.
+
+Nothing in these terms limits or overrides rights granted by applicable
+open-source licences, including modifying LGPL-covered components,
+running compatible modified versions, reverse engineering to debug such
+modifications, obtaining corresponding source, relinking, and exercising
+modification and redistribution rights. See the accompanying source and
+relink instructions.
+
+The application is provided as-is without warranties as described in the
+applicable licences, to the extent permitted by law. The publisher, not
+Microsoft, supports Docu-Search. Non-waivable consumer and other rights
+remain unaffected.
