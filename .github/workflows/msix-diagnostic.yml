@@ -1,0 +1,275 @@
+name: Docu-Search 1.8.0 MSIX packaging diagnostic (not release)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnostic:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Fetch exact tested main source without submodules
+        shell: pwsh
+        run: |
+          git init .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git remote add origin https://github.com/jesdswr-creator/docusearch.git
+          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=2 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong exact diagnostic source' }
+          $changes = @(git diff --name-only f9da2ae52febc91ec3813c8ccbcc4a88ff3ced54 HEAD)
+          if ($LASTEXITCODE -or $changes.Count -ne 2 -or ($changes | Where-Object { $_ -notin @('HELP.md','.github/workflows/msix-diagnostic.yml') })) { throw 'Runtime source changed; refuse diagnostic repack' }
+
+      - name: Download exact successful main portable artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: DocuSearch-1.8.0-RC-portable-test
+          run-id: 53123944487
+          github-token: ${{ github.token }}
+          repository: jesdswr-creator/docusearch
+          path: input
+
+      - name: Python for source validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Acquire official hash-pinned Desktop VCLibs SDK payloads without installation
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'docusearch-vclibs-sdk'
+          New-Item -ItemType Directory $dir | Out-Null
+          $msi = Join-Path $dir 'VC_CRT.Desktop.Appx.140.msi'
+          $cab = Join-Path $dir 'cab1.cab'
+          Invoke-WebRequest -Uri 'https://download.visualstudio.microsoft.com/download/pr/d2fa077f-a814-4fb2-b903-1fca7658d17e/836cb63a2e45cebc511213fd117b8c15c483908c9567dc5170a99a3eb093be39/VC_CRT.Desktop.Appx.140.msi' -OutFile $msi
+          Invoke-WebRequest -Uri 'https://download.visualstudio.microsoft.com/download/pr/d2fa077f-a814-4fb2-b903-1fca7658d17e/2a18edcb42dfb466650bea57b02ac25bffb4dcb5aa1d72cce2ff0cdc50d72139/cab1.cab' -OutFile $cab
+          if ((Get-Item $msi).Length -ne 208896 -or (Get-FileHash $msi).Hash -ne '836CB63A2E45CEBC511213FD117B8C15C483908C9567DC5170A99A3EB093BE39') { throw 'SDK MSI hash/length mismatch' }
+          if ((Get-Item $cab).Length -ne 67599114 -or (Get-FileHash $cab).Hash -ne '2A18EDCB42DFB466650BEA57B02AC25BFFB4Dcb5AA1D72CCE2FF0CDC50D72139') { throw 'SDK CAB hash/length mismatch' }
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'x64\makeappx.exe')) -and (Test-Path (Join-Path $_.FullName 'x64\signtool.exe')) } | Select-Object -First 1
+          if (!$sdk) { throw 'Official Windows SDK tools unavailable' }
+          $make = Join-Path $sdk.FullName 'x64\makeappx.exe'
+          $sign = Join-Path $sdk.FullName 'x64\signtool.exe'
+          foreach ($f in @($msi,$cab)) {
+            & $sign verify /pa /v $f
+            if ($LASTEXITCODE) { throw "Microsoft SDK signature verification failed: $f" }
+          }
+          # Only extract two inert cabinet members; never execute/install the MSI.
+          & expand.exe "-F:Microsoft.VCLibs.x64.14.00.Desktop.appx" $cab $dir
+          if ($LASTEXITCODE) { throw 'Framework CAB extraction failed' }
+          & expand.exe "-F:SDKManifest.xml" $cab $dir
+          if ($LASTEXITCODE) { throw 'SDKManifest CAB extraction failed' }
+          $framework = Join-Path $dir 'Microsoft.VCLibs.x64.14.00.Desktop.appx'
+          $manifest = Join-Path $dir 'SDKManifest.xml'
+          if ((Get-FileHash $framework).Hash -ne '077A3D1A5D0622BD3004DCA85F5E192D6E98EC79B83D4AA06766759EA6C09C3D') { throw 'Framework hash mismatch' }
+          if ((Get-FileHash $manifest).Hash -ne 'D32EF58F8B59C0A5410CEB400EA16B69018B091BDE9A586C6D2B9C70005E7EF7') { throw 'SDK manifest hash mismatch' }
+          & $sign verify /pa /v $framework
+          if ($LASTEXITCODE) { throw 'Framework signature verification failed' }
+          "DIAG_SDK_MANIFEST=$manifest" >> $env:GITHUB_ENV
+          "DIAG_FRAMEWORK=$framework" >> $env:GITHUB_ENV
+          "DIAG_MAKEAPPX=$make" >> $env:GITHUB_ENV
+          "DIAG_SIGNTOOL=$sign" >> $env:GITHUB_ENV
+
+      - name: Strict package staging and SDK identity validation (diagnostic only)
+        shell: pwsh
+        run: |
+          $env:DIAG_WORK = Join-Path $env:RUNNER_TEMP 'docusearch-msix-diagnostic'
+          New-Item -ItemType Directory $env:DIAG_WORK | Out-Null
+          @'
+          import importlib.util, os, pathlib, zipfile, struct, hashlib
+          root=pathlib.Path.cwd()
+          spec=importlib.util.spec_from_file_location('pack',root/'scripts/make_store_msix.py')
+          m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          stage=pathlib.Path(os.environ['DIAG_WORK'])/'stage'
+          p=root/'input/DocuSearch-1.8.0-RC-f9da2ae-portable-test.zip'
+          original=m.stage_payload(p,'59d19eb4bc1f2fc71e13bbef3b922aba6c3316772dc4e9d88479fa911beab86c',stage)
+          assert len(original)==38
+          # Only replace the bundled guide with the newly approved customer
+          # documentation. Keep and report exact runtime payload hashes.
+          old_help=original['HELP.md']
+          new_help=m.sha(root/'HELP.md')
+          (stage/'HELP.md').write_bytes((root/'HELP.md').read_bytes())
+          assert m.sha(stage/'HELP.md')==new_help
+          assert all(m.sha(stage/n)==h for n,h in original.items() if n!='HELP.md')
+          print('Guide-only replacement old SHA256:',old_help,'new SHA256:',new_help)
+          framework=pathlib.Path(os.environ['DIAG_FRAMEWORK'])
+          version=m.framework_identity(pathlib.Path(os.environ['DIAG_SDK_MANIFEST']),framework)
+          assert version=='14.0.33728.0'
+          # Deliberately do NOT change or bypass the production validator.
+          # Here we are creating an explicitly diagnostic package to test the
+          # older, official SDK framework. The production version gate remains
+          # a separate release blocker even if this diagnostic launches.
+          m.stamp_manifest(stage,version)
+          assert not any(p.name.lower() in m.CRT for p in stage.rglob('*'))
+          class PE:
+              def __init__(self,d):
+                  self.d=d;self.p=self.u32(60);self.c=self.p+4;self.o=self.c+20;self.s=self.o+self.u16(self.c+16);self.bits=64 if self.u16(self.o)==0x20b else 32;self.dd=self.o+(112 if self.bits==64 else 96)
+              def u16(self,o):return struct.unpack_from('<H',self.d,o)[0]
+              def u32(self,o):return struct.unpack_from('<I',self.d,o)[0]
+              def u64(self,o):return struct.unpack_from('<Q',self.d,o)[0]
+              def off(self,r):
+                  for i in range(self.u16(self.c+2)):
+                      p=self.s+40*i;v=self.u32(p+12)
+                      if v<=r<v+max(self.u32(p+8),self.u32(p+16)):return self.u32(p+20)+r-v
+                  raise ValueError(r)
+              def string(self,o):return self.d[o:self.d.index(b'\0',o)].decode('ascii')
+              def imports(self):
+                  r=self.u32(self.dd+8);out={}
+                  if not r:return out
+                  p=self.off(r);stride=self.bits//8
+                  while self.u32(p+12):
+                      name=self.string(self.off(self.u32(p+12))).lower();at=self.off(self.u32(p) or self.u32(p+16));syms=set()
+                      while (v:=(self.u64(at) if self.bits==64 else self.u32(at))):
+                          syms.add('#'+str(v&65535) if v>>(self.bits-1) else self.string(self.off(v)+2));at+=stride
+                      out[name]=syms;p+=20
+                  return out
+              def exports(self):
+                  r=self.u32(self.dd)
+                  if not r:return set()
+                  p=self.off(r);base=self.u32(p+16);num=self.u32(p+20);names=self.u32(p+24);fun=self.off(self.u32(p+28));n=self.off(self.u32(p+32));result=set()
+                  for i in range(num):
+                      if self.u32(fun+4*i):result.add('#'+str(base+i))
+                  for i in range(names):result.add(self.string(self.off(self.u32(n+4*i))))
+                  return result
+          with zipfile.ZipFile(framework) as z:
+              exports={n.lower():PE(z.read(n)).exports() for n in z.namelist() if n.lower().startswith(('msvcp140','vcruntime140','concrt140','vcomp140')) and n.endswith('.dll')}
+              total=0;missing=[]
+              for p in stage.rglob('*'):
+                  if p.is_file() and p.suffix.lower() in ('.dll','.exe'):
+                      for dep,syms in PE(p.read_bytes()).imports().items():
+                          if dep.startswith(('msvcp140','vcruntime140','concrt140','vcomp140')):
+                              total+=len(syms);bad=syms-exports.get(dep,set())
+                              if bad:missing.append((p.name,dep,sorted(bad)))
+              print('Direct CRT imports:', total, 'missing:',missing)
+              assert not missing
+          print('Exact runtime bytes and 38 allowlisted payload files verified; SDK dependency',version)
+          '@ | python -
+          if ($LASTEXITCODE) { throw 'Diagnostic staging / PE check failed' }
+          powershell.exe -NoProfile -NonInteractive -File scripts/generate-msix-assets.ps1 -OutDir "$env:DIAG_WORK\stage\assets" -ProjectRoot (Get-Location).Path
+          if ($LASTEXITCODE) { throw 'Asset generation failed' }
+          "DIAG_WORK=$env:DIAG_WORK" >> $env:GITHUB_ENV
+
+      - name: Strict native MakeAppx pack and independent unpack validation
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:DIAG_WORK 'stage'
+          $candidate = Join-Path $env:DIAG_WORK 'DIAGNOSTIC-ONLY-DocuSearch-1.8.0-x64.msix'
+          & $env:DIAG_MAKEAPPX pack /d $stage /p $candidate
+          if ($LASTEXITCODE) { throw 'Strict MakeAppx pack failed; no fallback' }
+          & $env:DIAG_MAKEAPPX unpack /p $candidate /d "$env:DIAG_WORK\unpacked"
+          if ($LASTEXITCODE) { throw 'Strict MakeAppx unpack failed' }
+          @'
+          import os,pathlib,hashlib,xml.etree.ElementTree as E,importlib.util
+          spec=importlib.util.spec_from_file_location('pack',pathlib.Path('scripts/make_store_msix.py')); m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          work=pathlib.Path(os.environ['DIAG_WORK']);stage=work/'stage';unpacked=work/'unpacked'
+          m.verify_manifest(E.parse(unpacked/'AppxManifest.xml').getroot(),'14.0.33728.0')
+          m.validate_assets(stage);m.validate_assets(unpacked)
+          a={p.relative_to(stage).as_posix() for p in stage.rglob('*') if p.is_file()}
+          b={p.relative_to(unpacked).as_posix() for p in unpacked.rglob('*') if p.is_file()}
+          assert a<=b<=a|{'AppxBlockMap.xml','[Content_Types].xml','AppxMetadata/CodeIntegrity.cat'}
+          assert (unpacked/'AppxBlockMap.xml').is_file()
+          for n in a:assert m.sha(stage/n)==m.sha(unpacked/n),n
+          print('Manifest, all asset dimensions, package block map, complete payload and hashes verified.')
+          '@ | python -
+          if ($LASTEXITCODE) { throw 'Unpacked validation failed' }
+          New-Item -ItemType Directory 'diagnostic-artifact' | Out-Null
+          Copy-Item -LiteralPath $candidate -Destination 'diagnostic-artifact'
+          Get-FileHash $candidate -Algorithm SHA256 | Format-List | Out-File 'diagnostic-artifact/sha256.txt'
+          @('DIAGNOSTIC ONLY. NOT APPROVED FOR DISTRIBUTION OR STORE SUBMISSION.','Exact tested runtime from main f9da2ae, only bundled help updated; dependency official 14.0.33728.0 with DLL 14.40.33728.0 is older than app compiler 14.44.35207.','Strict production compatibility gate remains unchanged. Native package validation and diagnostic startup do not establish official supported compatibility.') | Set-Content 'diagnostic-artifact/README.txt'
+          "DIAG_CANDIDATE=$candidate" >> $env:GITHUB_ENV
+
+      - name: Preserve unsigned diagnostic artifact only
+        uses: actions/upload-artifact@v5
+        with:
+          name: DIAGNOSTIC-ONLY-DocuSearch-MSIX-NOT-FOR-STORE
+          path: diagnostic-artifact/
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Attempt isolated packaged startup on disposable hosted runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Get-Command Add-AppxPackage -ErrorAction SilentlyContinue)) { throw 'Appx deployment unavailable on this hosted Windows runner; packaged runtime test unverified' }
+          if (Get-AppxPackage -Name 'sarjeesm.Docu-Search') { throw 'Refusing to replace an existing app on runner' }
+          $signed = Join-Path $env:DIAG_WORK 'diagnostic-signed.msix'
+          Copy-Item -LiteralPath $env:DIAG_CANDIDATE -Destination $signed
+          # Test-only signing and trust, on this disposable hosted runner only.
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=02492365-8E44-4C1F-96C4-D778A335ACC1' -CertStoreLocation 'Cert:\CurrentUser\My'
+          $cer = Join-Path $env:DIAG_WORK 'diagnostic-cert.cer'
+          Export-Certificate -Cert $certificate -FilePath $cer | Out-Null
+          $installed = $null
+          $p = $null
+          try {
+            Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+            & $env:DIAG_SIGNTOOL sign /fd SHA256 /sha1 $certificate.Thumbprint $signed
+            if ($LASTEXITCODE) { throw 'Diagnostic signing failed' }
+            & $env:DIAG_SIGNTOOL verify /pa /v $signed
+            if ($LASTEXITCODE) { throw 'Diagnostic package signature failed' }
+            Add-AppxPackage -Path $signed -DependencyPath $env:DIAG_FRAMEWORK
+            $installed = Get-AppxPackage -Name 'sarjeesm.Docu-Search'
+            if (!$installed -or $installed.Version.ToString() -ne '1.8.0.0') { throw 'Diagnostic package did not install with exact version' }
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+          public interface IActivation {
+            [PreserveSig]
+            int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+              [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint processId);
+          }
+          public static class DiagActivation {
+            public static uint Activate(string id) {
+              var manager = (IActivation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")));
+              uint pid;
+              int hr=manager.ActivateApplication(id, "", 0, out pid);
+              if(hr<0) Marshal.ThrowExceptionForHR(hr);
+              return pid;
+            }
+            [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+            public static extern int GetPackageFullName(IntPtr process, ref uint length, StringBuilder name);
+          }
+          '@
+            $pidApp = [DiagActivation]::Activate($installed.PackageFamilyName + '!DocuSearch')
+            $p = Get-Process -Id $pidApp
+            $ready = $false
+            for ($i=0;$i -lt 90;$i++) {
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+              if ($p.HasExited) { throw 'Packaged application exited before startup' }
+              if ($p.MainWindowHandle -ne 0 -and $p.Responding -and $p.MainWindowTitle -match 'Docu-Search') { $ready=$true; break }
+            }
+            if (!$ready) { throw 'Packaged main window not responding within 90 seconds' }
+            [uint32]$length=0
+            $rc=[DiagActivation]::GetPackageFullName($p.Handle,[ref]$length,$null)
+            if ($rc -ne 122) { throw "No package identity on launched process (code $rc)" }
+            $name=New-Object System.Text.StringBuilder ([int]$length)
+            $rc=[DiagActivation]::GetPackageFullName($p.Handle,[ref]$length,$name)
+            if ($rc -ne 0 -or $name.ToString() -ne $installed.PackageFullName) { throw 'Unexpected running package identity' }
+            $modules = @()
+            for ($i=0;$i -lt 30;$i++) {
+              $p.Refresh()
+              if ($p.HasExited) { throw 'Packaged application exited before runtime verification' }
+              $modules = @($p.Modules | Where-Object { $_.ModuleName -match '^(msvcp140(_[12])?|vcruntime140(_1)?)\.dll$' })
+              if ($modules.Count -eq 5) { break }
+              Start-Sleep -Seconds 1
+            }
+            $modules | ForEach-Object { Write-Host "$($_.ModuleName) from $($_.FileName)" }
+            if (($modules | Where-Object { $_.FileName -notmatch 'Microsoft\.VCLibs\.140\.00\.UWPDesktop_14\.0\.33728\.0_x64' }).Count -gt 0 -or $modules.Count -ne 5) { throw 'Exact framework module use not confirmed; machine-wide runtime may mask compatibility' }
+            Write-Host 'Packaged app responds with exact Store package identity and five modules from exact SDK framework.'
+            Write-Host 'DIAGNOSTIC startup only; official version compatibility and full clean-machine functional tests still required.'
+          } finally {
+            if ($p -and !$p.HasExited) {
+              $null=$p.CloseMainWindow()
+              if (!$p.WaitForExit(5000)) { Stop-Process -Id $p.Id -Force } # disposable test runner only
+            }
+            if ($installed) { Remove-AppxPackage -Package $installed.PackageFullName }
+            Remove-Item -LiteralPath ("Cert:\LocalMachine\TrustedPeople\"+$certificate.Thumbprint) -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath ("Cert:\CurrentUser\My\"+$certificate.Thumbprint) -ErrorAction SilentlyContinue
+          }
