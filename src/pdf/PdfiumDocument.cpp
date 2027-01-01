@@ -10,7 +10,7 @@
 //
 // Buffer format: FPDFBitmap_BGRA is byte-ordered B,G,R,A in memory,
 // which matches QImage::Format_ARGB32 on little-endian — we can wrap
-// the bitmap buffer directly and copy() to detach.
+// a QImage-owned buffer directly, without allocating a second raster.
 // ============================================================
 
 #include "PdfiumDocument.h"
@@ -172,8 +172,12 @@ QImage PdfiumDocument::renderPage(int index, double dpi, int rotate) const {
         return QImage();
     }
 
+    QImage out(w, h, QImage::Format_ARGB32);
+    if (out.isNull()) { FPDF_ClosePage(page); return QImage(); }
+    // The SDK does not own/free an externally supplied buffer. Keep
+    // out alive and unshared until the PDFium wrapper is destroyed.
     FPDF_BITMAP bmp = FPDFBitmap_CreateEx(
-        w, h, FPDFBitmap_BGRA, /*buffer=*/nullptr, /*stride=*/0);
+        w, h, FPDFBitmap_BGRA, out.bits(), static_cast<int>(out.bytesPerLine()));
     if (!bmp) { FPDF_ClosePage(page); return QImage(); }
     // PDFium rasterizes onto whatever is in the buffer — start opaque
     // white so pages with transparent backgrounds read correctly.
@@ -183,11 +187,6 @@ QImage PdfiumDocument::renderPage(int index, double dpi, int rotate) const {
                           /*start_x=*/0, /*start_y=*/0,
                           /*size_x=*/w, /*size_y=*/h,
                           /*rotate=*/rot, /*flags=*/FPDF_ANNOT);
-
-    QImage qimg(static_cast<const uchar*>(FPDFBitmap_GetBuffer(bmp)),
-                w, h, FPDFBitmap_GetStride(bmp),
-                QImage::Format_ARGB32);
-    QImage out = qimg.copy();          // detach before the buffer dies
 
     FPDFBitmap_Destroy(bmp);
     FPDF_ClosePage(page);

@@ -15,6 +15,10 @@
 
 #include <QtTest/QtTest>
 #include <QTemporaryFile>
+#include <QTemporaryDir>
+#include <QFile>
+#include <fpdfview.h>
+#include "../src/pdf/PdfiumDocument.h"
 #include <QRandomGenerator>
 #include <QByteArray>
 #include <cstring>
@@ -58,6 +62,75 @@ private slots:
         // Install SEH translator so Poppler access violations are
         // caught as C++ exceptions instead of crashing the test.
         DocuSearch::installSehTranslator();
+    }
+
+    void testRasterMatchesSdkOwnedBuffer() {
+        // Deterministic, odd-width PDF with a coloured rectangle and
+        // white background, no printer or platform fonts required.
+        const QByteArray stream("0.2 0.4 0.8 rg 13 17 47 29 re f\n");
+        QList<QByteArray> objects{
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 101 73] /Contents 4 0 R >>",
+            "<< /Length " + QByteArray::number(stream.size()) + " >>\nstream\n" + stream + "endstream"
+        };
+        QByteArray bytes("%PDF-1.4\n");
+        QList<qsizetype> offsets{0};
+        for (int i=0; i<objects.size(); ++i) {
+            offsets.append(bytes.size());
+            bytes += QByteArray::number(i+1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+        }
+        const auto xref = bytes.size();
+        bytes += "xref\n0 " + QByteArray::number(offsets.size()) + "\n0000000000 65535 f \n";
+        for (int i=1; i<offsets.size(); ++i)
+            bytes += QByteArray::number(offsets[i]).rightJustified(10, '0') + " 00000 n \n";
+        bytes += "trailer\n<< /Root 1 0 R /Size " + QByteArray::number(offsets.size()) +
+                 " >>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("render-equivalence.pdf"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(bytes), static_cast<qint64>(bytes.size()));
+        f.close();
+
+        QImage retained;
+        {
+            PdfiumDocument d;
+            QVERIFY2(d.loadFromFile(path), qPrintable(d.lastError()));
+            QCOMPARE(d.pageCount(), 1);
+            auto raw = FPDF_LoadMemDocument(bytes.constData(), static_cast<int>(bytes.size()), nullptr);
+            QVERIFY(raw);
+            auto page = FPDF_LoadPage(raw, 0);
+            QVERIFY(page);
+            for (int rot=0; rot<4; ++rot) {
+                for (double dpi : {72.0, 150.0}) {
+                    const int w = static_cast<int>((rot%2 ? 73 : 101)*dpi/72.0+0.5);
+                    const int h = static_cast<int>((rot%2 ? 101 : 73)*dpi/72.0+0.5);
+                    auto bmp = FPDFBitmap_CreateEx(w,h,FPDFBitmap_BGRA,nullptr,0);
+                    QVERIFY(bmp);
+                    FPDFBitmap_FillRect(bmp,0,0,w,h,0xFFFFFFFF);
+                    FPDF_RenderPageBitmap(bmp,page,0,0,w,h,rot,FPDF_ANNOT);
+                    QImage reference(static_cast<const uchar*>(FPDFBitmap_GetBuffer(bmp)),
+                                     w,h,FPDFBitmap_GetStride(bmp),QImage::Format_ARGB32);
+                    const auto copied = reference.copy();
+                    FPDFBitmap_Destroy(bmp);
+                    const auto actual = d.renderPage(0,dpi,rot);
+                    QVERIFY(!actual.isNull());
+                    QVERIFY(actual == copied);
+                    retained = actual;
+                    QVERIFY(!d.renderPage(0,dpi,rot).isNull());
+                    QVERIFY(retained == copied);
+                }
+            }
+            FPDF_ClosePage(page);
+            FPDF_CloseDocument(raw);
+            QVERIFY(d.renderPage(0,100000.0).isNull());
+            QVERIFY(d.renderPage(1,72.0).isNull());
+        }
+        // The returned QImage owns its bytes after the document closes.
+        QVERIFY(!retained.isNull());
+        QCOMPARE(retained.pixelColor(0,0), QColor(Qt::white));
     }
 
     // ── 1. Random garbage PDFs of various sizes ─────────────
