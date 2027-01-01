@@ -230,88 +230,56 @@ QString Database::getSavepointName(int depth) const {
 bool Database::begin() {
     QMutexLocker lock(&dbMutex_);
     if (!db_) return false;
-    
-    if (txnDepth_ == 0) {
-        // PHASE 1: Begin outermost transaction
-        if (sqlite3_exec(db_, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr) != SQLITE_OK)
-            return false;
-        DS_DEBUG("Transaction", "BEGIN transaction");
-    } else {
-        // PHASE 1: Create SAVEPOINT for nested transaction (fix for nested txn bug)
-        QString savepoint = getSavepointName(txnDepth_);
-        QString sql = QString("SAVEPOINT %1;").arg(savepoint);
-        if (sqlite3_exec(db_, sql.toUtf8().constData(), nullptr, nullptr, nullptr) != SQLITE_OK)
-            return false;
-        DS_DEBUG("Transaction", QString("SAVEPOINT %1").arg(savepoint));
+    if (sqlite3_get_autocommit(db_)) txnDepth_=0; // SQLite can auto-rollback on I/O errors
+    if (txnDepth_==0 && !sqlite3_get_autocommit(db_)) return false; // not our transaction
+    const QString sql=txnDepth_==0 ? QStringLiteral("BEGIN IMMEDIATE;")
+        : QString("SAVEPOINT %1;").arg(getSavepointName(txnDepth_));
+    if(sqlite3_exec(db_,sql.toUtf8().constData(),nullptr,nullptr,nullptr)!=SQLITE_OK) {
+        if(sqlite3_get_autocommit(db_))txnDepth_=0;
+        return false;
     }
-    ++txnDepth_;
-    return true;
+    ++txnDepth_;return true;
 }
 
 bool Database::commit() {
     QMutexLocker lock(&dbMutex_);
-    if (!db_ || txnDepth_ == 0) return false;
-    --txnDepth_;
-    if (txnDepth_ == 0) {
-        // PHASE 1: Commit outermost transaction
-        bool ok = sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, nullptr) == SQLITE_OK;
-        if (ok) DS_DEBUG("Transaction", "COMMIT transaction");
-        return ok;
-    } else {
-        // PHASE 1: Release SAVEPOINT
-        QString savepoint = getSavepointName(txnDepth_);
-        QString sql = QString("RELEASE SAVEPOINT %1;").arg(savepoint);
-        bool ok = sqlite3_exec(db_, sql.toUtf8().constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
-        if (ok) DS_DEBUG("Transaction", QString("RELEASE SAVEPOINT %1").arg(savepoint));
-        return ok;
+    if(!db_ || txnDepth_==0)return false;
+    if(sqlite3_get_autocommit(db_)){txnDepth_=0;return false;}
+    const QString sql=txnDepth_==1 ? QStringLiteral("COMMIT;")
+        : QString("RELEASE SAVEPOINT %1;").arg(getSavepointName(txnDepth_-1));
+    if(sqlite3_exec(db_,sql.toUtf8().constData(),nullptr,nullptr,nullptr)!=SQLITE_OK) {
+        // SQLITE_BUSY leaves the transaction/savepoint active. Preserve
+        // ownership and depth so the caller can release a cursor and retry
+        // or roll back instead of falsely declaring the index committed.
+        if(sqlite3_get_autocommit(db_))txnDepth_=0;
+        return false;
     }
+    --txnDepth_;return true;
 }
 
 bool Database::rollback() {
     QMutexLocker lock(&dbMutex_);
-    if (!db_ || txnDepth_ == 0) return false;
-    
-    if (txnDepth_ == 1) {
-        // PHASE 1: Rollback entire transaction
-        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
-        DS_DEBUG("Transaction", "ROLLBACK transaction");
-    } else {
-        // PHASE 1: Rollback to SAVEPOINT. RELEASE afterwards keeps the
-        // savepoint stack exact - ROLLBACK TO alone leaves the
-        // savepoint open (audit A5); a later begin() re-creates the
-        // same name, and any outermost commit/rollback discards the
-        // rest of the stack.
-        QString savepoint = getSavepointName(txnDepth_ - 1);
-        QString sql = QString("ROLLBACK TO SAVEPOINT %1; "
-                              "RELEASE SAVEPOINT %1;").arg(savepoint);
-        sqlite3_exec(db_, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
-        DS_DEBUG("Transaction", QString("ROLLBACK TO %1 + RELEASE").arg(savepoint));
+    if(!db_ || txnDepth_==0)return false;
+    if(sqlite3_get_autocommit(db_)){txnDepth_=0;return false;}
+    bool ok=false;
+    if(txnDepth_==1) ok=sqlite3_exec(db_,"ROLLBACK;",nullptr,nullptr,nullptr)==SQLITE_OK;
+    else {
+        const QString point=getSavepointName(txnDepth_-1);
+        const QString undo=QString("ROLLBACK TO SAVEPOINT %1;").arg(point);
+        const QString release=QString("RELEASE SAVEPOINT %1;").arg(point);
+        ok=sqlite3_exec(db_,undo.toUtf8().constData(),nullptr,nullptr,nullptr)==SQLITE_OK &&
+           sqlite3_exec(db_,release.toUtf8().constData(),nullptr,nullptr,nullptr)==SQLITE_OK;
     }
-    --txnDepth_;
-    return true;
+    if(ok) --txnDepth_;
+    else if(sqlite3_get_autocommit(db_))txnDepth_=0;
+    return ok;
 }
 
-// ============================================================
-// TransactionGuard
-// ============================================================
-TransactionGuard::TransactionGuard(Database& db, bool* ok) : db_(db), ok_(ok) {
-    const bool b = db_.begin();
-    if (ok_) *ok_ = b;
+TransactionGuard::TransactionGuard(Database& db,bool* ok):db_(db),active_(db_.begin()) {
+    if(ok)*ok=active_;
 }
-
-TransactionGuard::~TransactionGuard() {
-    if (!committed_) {
-        db_.rollback();
-    }
-}
-
-void TransactionGuard::commit() {
-    committed_ = db_.commit();
-}
-
-void TransactionGuard::rollback() {
-    db_.rollback();
-    committed_ = true;
-}
+TransactionGuard::~TransactionGuard() {if(active_) db_.rollback();}
+bool TransactionGuard::commit(){if(!active_)return false;const bool ok=db_.commit();if(ok)active_=false;return ok;}
+bool TransactionGuard::rollback(){if(!active_)return false;const bool ok=db_.rollback();if(ok)active_=false;return ok;}
 
 } // namespace DocuSearch

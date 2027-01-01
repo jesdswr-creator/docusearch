@@ -626,6 +626,19 @@ private slots:
         QCOMPARE(documentTextRows(id),0);FileRecord r;QVERIFY(repo_->getById(id,r));QCOMPARE(r.ocrStatus,QString("pending"));
     }
 
+    void nativeResultFailureRetainsCommittedTextAndRetries() {
+        const auto id=seedFile("retry-native.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
+        QVERIFY(repo_->updateContent(id,"old body","native",IS::kMetadataOnly,OS::kNotNeeded));
+        QVERIFY(db_->exec("CREATE TRIGGER reject_native BEFORE UPDATE ON DocumentText BEGIN SELECT RAISE(ABORT,'test'); END;"));
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setTickIntervalMs(20);
+        ex.setWorkerFn([](const QString&,const QString&){ExtractionResult r;r.text="new body";return r;});
+        QSignalSpy done(&ex,&ExtractionController::sessionFinished),rearm(&ex,&ExtractionController::autoRearmRequested);
+        ex.startSession(todosFor({id}),{});QVERIFY(waitForSpy(done,1));QCOMPARE(done[0][0].toInt(),0);QCOMPARE(done[0][1].toInt(),1);
+        QVERIFY(documentTextEquals(id,"old body"));FileRecord record;QVERIFY(repo_->getById(id,record));QCOMPARE(record.indexingStatus,QString(IS::kMetadataOnly));
+        QVERIFY(!rearm.isEmpty());QCOMPARE(rearm[0][0].toInt(),30000);
+        QVERIFY(db_->exec("DROP TRIGGER reject_native"));ex.startSession(todosFor({id}),{});QVERIFY(waitForSpy(done,2));QCOMPARE(done[1][0].toInt(),1);QVERIFY(documentTextEquals(id,"new body"));
+    }
+
     void flaggedPdfRequeuesOnceAndPreservesPartialText() {
         const auto scan=seedFile("blank-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
         const auto mixed=seedFile("mixed-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);

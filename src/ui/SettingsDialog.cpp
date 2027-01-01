@@ -220,7 +220,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     const bool liveAvailable=TierConfigManager::getConfig(SystemProfiler::instance()->tier()).enableLiveIndexing;
     monitorCheck_->setEnabled(liveAvailable);
     auto* refreshMode=new QLabel(liveAvailable
-        ? "Live monitoring can be enabled. Periodic refresh also runs at startup and hourly."
+        ? "Live monitoring queues a background folder refresh when files change. Changes are grouped to limit disk work; periodic refresh also runs at startup and hourly."
         : "Low-memory mode: live monitoring is disabled. Folder changes are refreshed at startup and hourly between indexing batches. Use Refresh indexed folders now for an immediate request.",this);
     refreshMode->setWordWrap(true);
 

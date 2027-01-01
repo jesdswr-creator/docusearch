@@ -637,9 +637,8 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
         requestAutoExtract();
     });
 
-    // Phase 9: Wire up FileWatcher with debounce.
-    // The watcher monitors indexed folders in real-time. Events are
-    // debounced (500ms) to merge rapid add+modify sequences.
+    // Watcher events coalesce into one bounded background refresh;
+    // valid paired renames preserve records directly at a safe boundary.
     watcher_ = std::make_unique<FileWatcher>(this);
 
     // v1.7.4: a FileWatcher whose kernel change buffer overflowed used to
@@ -647,55 +646,16 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     // for that root and the index went stale. The watcher now stays alive
     // and asks for a reconciling scan instead. Throttled to one rescan per
     // minute so a storm of overflows cannot hammer the disk.
-    connect(watcher_.get(), &FileWatcher::rescanRequested, this,
-            [this](const QString& root) {
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (now - lastWatcherRescanMs_ < 60 * 1000) return;
-        lastWatcherRescanMs_ = now;
-        DS_WARN("Watcher", QString("Change buffer overflowed for %1 - "
-                                   "running reconciling scan").arg(root));
-        statusBar()->showMessage(
-            QStringLiteral("Many files changed at once under %1 — "
-                           "reconciling the index...").arg(root), 6000);
+    watcherRefreshTimer_=new QTimer(this);watcherRefreshTimer_->setSingleShot(true);
+    connect(watcherRefreshTimer_,&QTimer::timeout,this,[this]{
+        if(dbResetting_||!settings_.monitorFileChanges||!liveIndexingEnabled_)return;
+        lastWatcherRescanMs_=QDateTime::currentMSecsSinceEpoch();
         autoScanIndexedFolders();
     });
+    connect(watcher_.get(),&FileWatcher::rescanRequested,this,[this](const QString&){queueWatcherRefresh();});
 
-    fileEventDebounceTimer_ = new QTimer(this);
-    fileEventDebounceTimer_->setInterval(500);
-    fileEventDebounceTimer_->setSingleShot(true);
-    connect(fileEventDebounceTimer_, &QTimer::timeout, this, [this]() {
-        // Process all debounced events.
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        QStringList toProcess;
-        for (auto it = fileEventDebounce_.begin(); it != fileEventDebounce_.end(); ) {
-            if (now - it.value() >= 400) {
-                toProcess.append(it.key());
-                it = fileEventDebounce_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        for (const QString& path : toProcess) {
-            // Check if file still exists (might have been deleted).
-            if (QFileInfo::exists(path)) {
-                onFileModified(path);
-            } else {
-                onFileDeleted(path);
-            }
-        }
-    });
-    connect(watcher_.get(), &FileWatcher::fileAdded, this, [this](const QString& path) {
-        fileEventDebounce_[path] = QDateTime::currentMSecsSinceEpoch();
-        if (!fileEventDebounceTimer_->isActive()) {
-            fileEventDebounceTimer_->start();
-        }
-    });
-    connect(watcher_.get(), &FileWatcher::fileModified, this, [this](const QString& path) {
-        fileEventDebounce_[path] = QDateTime::currentMSecsSinceEpoch();
-        if (!fileEventDebounceTimer_->isActive()) {
-            fileEventDebounceTimer_->start();
-        }
-    });
+    connect(watcher_.get(),&FileWatcher::fileAdded,this,&MainWindow::onFileAdded);
+    connect(watcher_.get(),&FileWatcher::fileModified,this,&MainWindow::onFileModified);
     connect(watcher_.get(), &FileWatcher::fileDeleted, this, &MainWindow::onFileDeleted);
     connect(watcher_.get(), &FileWatcher::fileRenamed, this, &MainWindow::onFileRenamed);
 
@@ -3770,69 +3730,19 @@ bool MainWindow::admitsIndexedPath(const QString& p) const {
     return false;
 }
 
-void MainWindow::onFileAdded(const QString& path) {
-    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
-    if (!repo_ || !db_) return;
-    try {
-        if (!extractAndIndexFile(path)) return;
-        const QFileInfo fi(path);
-        statusBar()->showMessage("New file indexed: " + fi.fileName(), 3000);
-        updateIndexStats();
-        DS_INFO("Watcher", "Added + extracted: " + path);
-    } catch (...) {
-        DS_INFO("Watcher", "Failed to add: " + path);
-    }
+void MainWindow::queueWatcherRefresh() {
+    if(dbResetting_||!settings_.monitorFileChanges||!liveIndexingEnabled_||!watcherRefreshTimer_)return;
+    if(watcherRefreshTimer_->isActive())return;
+    // Coalesce ordinary changes and split move notifications into one
+    // background metadata scan, at most once every 30 seconds. Never
+    // synchronously decode changed files on the GUI thread.
+    const qint64 elapsed=QDateTime::currentMSecsSinceEpoch()-lastWatcherRescanMs_;
+    const int delay=int(qBound<qint64>(500,30000-elapsed,30000));
+    watcherRefreshTimer_->start(delay);
 }
 
-// Shared single-file pipeline for the watcher handlers (file ADDED and
-// file MODIFIED). The old onFileModified routed through indexer_ — which
-// is never constructed in this build ("indexer disabled in this build")
-// — so EVERY live modify event was silently dropped: the FTS row, the
-// extracted text and the AI embeddings all stayed stale until the next
-// hourly scan reconciled them. v1.7.5 routes both events through this
-// one pipeline and additionally invalidates the old AI embeddings so a
-// modified file is re-embedded from its new text via the background
-// backfill queue (ONNX never runs on the main thread — the old inline
-// embedDocument call crashed with SEH exceptions that bypass catch(...)).
-bool MainWindow::extractAndIndexFile(const QString& path) {
-    // v1.7.21: the single-file pipeline (gate -> upsert -> extract ->
-    // FTS refresh -> stale-embedding drop -> backfill wake) moved to
-    // ExtractionController::extractAndIndexFile. The settings-driven
-    // admissibility gate is injected there (ctor); the controller adds
-    // the constant allowlist + existence checks itself.
-    return extractionController_ &&
-           extractionController_->extractAndIndexFile(path);
-}
-
-void MainWindow::onFileModified(const QString& path) {
-    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
-    if (!repo_ || !db_) return;
-    for(const auto& pair:pendingRenames_) if(pair.second.compare(path,Qt::CaseInsensitive)==0) {
-        autoScanPending_=true; return;
-    }
-    try {
-        // v1.7.5: the old code routed through indexer_->reindexFile(),
-        // but indexer_ is never constructed in this build — the guard
-        // below returned for EVERY event and live file edits were
-        // silently dropped until the next hourly scan. Reuse the shared
-        // add/modify pipeline instead (it also invalidates the stale AI
-        // embedding so the modified file is re-embedded from new text).
-        if (!extractAndIndexFile(path)) return;
-        const QFileInfo fi(path);
-        statusBar()->showMessage("File updated: " + fi.fileName(), 3000);
-        updateIndexStats();
-        DS_INFO("Watcher", "Reindexed modified: " + path);
-
-        // Keep the visible results honest: if the user is looking at a
-        // search that includes this file, re-run it so the new snippet
-        // and metadata show up immediately.
-        if (!searchBar_->text().trimmed().isEmpty()) {
-            onSearch(searchBar_->text());
-        }
-    } catch (...) {
-        DS_INFO("Watcher", "Failed to handle modify: " + path);
-    }
-}
+void MainWindow::onFileAdded(const QString& path) {Q_UNUSED(path);queueWatcherRefresh();}
+void MainWindow::onFileModified(const QString& path) {Q_UNUSED(path);queueWatcherRefresh();}
 
 void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
     if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
@@ -3905,23 +3815,10 @@ void MainWindow::drainPendingRenames() {
 }
 
 void MainWindow::onFileDeleted(const QString& path) {
-    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
-    if (!repo_ || !db_) return;
-    if (!admitsIndexedPath(path) || QFileInfo::exists(path) || !storageRootReachable(path))
-        return;
-    try {
-        // Task 2 Part A: Delete from ALL tables (Files, DocumentText, Tags,
-        // Notes, SearchIndex, BgeEmbeddings). deleteByPath → deleteFile
-        // now handles BgeEmbeddings explicitly.
-        QFileInfo fi(path);
-        QString fname = fi.fileName();
-        repo_->deleteByPath(path);
-        statusBar()->showMessage("File removed from index: " + fname, 3000);
-        updateIndexStats();
-        DS_INFO("Watcher", "Deleted: " + path);
-    } catch (...) {
-        DS_INFO("Watcher", "Failed to delete: " + path);
-    }
+    Q_UNUSED(path);
+    // A removal notification may be a move or an inaccessible path.
+    // Safe reconciliation checks absence and all retained scopes.
+    queueWatcherRefresh();
 }
 
 // ============================================================

@@ -237,9 +237,7 @@ bool BgeService::embedDocumentChunked(int fileId, const QString& text) {
         // Also store a single full-document embedding (for backward compat).
         if (!m_database->hasEmbedding(fileId)) {
             std::vector<float> fullEmbed;
-            if (m_engine->embed(text, fullEmbed)) {
-                m_database->storeEmbedding(fileId, fullEmbed);
-            }
+            if(!m_engine->embed(text,fullEmbed)||!m_database->storeEmbedding(fileId,fullEmbed))return false;
         }
 
         // Split text into chunks of ~1000 chars (approx 256 tokens) with
@@ -278,7 +276,7 @@ bool BgeService::embedDocumentChunked(int fileId, const QString& text) {
                 cd.endOffset = end;
                 cd.embedding = std::move(chunkEmbed);
                 chunks.push_back(std::move(cd));
-            }
+            } else return false; // never publish a set missing a required chunk
 
             chunkIndex++;
             const int nextOffset = end - OVERLAP;
@@ -289,7 +287,7 @@ bool BgeService::embedDocumentChunked(int fileId, const QString& text) {
         }
 
         if (!chunks.empty()) {
-            m_database->storeChunks(fileId, chunks);
+            if(!m_database->storeChunks(fileId,chunks))return false;
             DS_INFO("BGE", QString("Stored %1 chunks for file %2").arg(chunks.size()).arg(fileId));
         }
         return true;
@@ -367,15 +365,9 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                     std::vector<float> emb;
                     if (engine->embed(texts[i], emb) && !cancelled() &&
                         database->storeEmbedding(fileId, emb)) {
-                        ++success;
                         ok = true;
-                    } else if (!cancelled()) {
-                        ++fail;
                     }
-                } else {
-                    ++success;  // already embedded counts as success
-                    ok = true;
-                }
+                } else { ok=true; }
 
                 // Generate chunked embeddings if not already present.
                 // embedDocumentChunked() is safe to call from this worker
@@ -413,7 +405,7 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                                 cd.endOffset = end;
                                 cd.embedding = std::move(chunkEmb);
                                 chunks.push_back(std::move(cd));
-                            }
+                            } else {ok=false;break;}
                             ++chunkIndex;
                             const int nextOffset = end - OVERLAP;
                             if (end == textLen || nextOffset <= offset) break;
@@ -421,13 +413,12 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                         }
                         // Never publish a partial chunk set after cancellation;
                         // the existing backfill can retry a missing chunk index.
-                        if (!cancelled() && !chunks.empty()) {
-                            database->storeChunks(fileId, chunks);
-                        }
+                        if (!cancelled()) ok=ok&&!chunks.empty()&&database->storeChunks(fileId,chunks);
                     }
                 }
+                if(!cancelled()){if(ok)++success;else ++fail;}
             } catch (...) {
-                ++fail;
+                if(!cancelled())++fail;
             }
             if (permit) permit->release();
             if (cancelled()) break;

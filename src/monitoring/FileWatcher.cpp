@@ -282,7 +282,7 @@ void FileWatcher::workerLoop(WatchCtx* ctx) {
                 }
                 // A lone OLD event does not prove a deletion or paired move.
                 emit rescanRequested(ctx->rootDir);break;
-            case FILE_ACTION_RENAMED_NEW_NAME: emit fileAdded(full);break;
+            case FILE_ACTION_RENAMED_NEW_NAME: emit fileAdded(full);emit rescanRequested(ctx->rootDir);break;
             case FILE_ACTION_REMOVED: emit fileDeleted(full);break;
             default: break;
             }

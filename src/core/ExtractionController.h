@@ -253,8 +253,11 @@ private:
         int maxFiles = 0;
         bool discoveredOcr = false;
         bool moreOcr = false;
+        bool writeRetryNeeded = false;
         ExtractionTodo current;
         QString  currentFileName;
+        qint64 currentSize = -1;
+        qint64 currentModifiedMs = 0;
         quint64  sessionGen = 0;
     };
 

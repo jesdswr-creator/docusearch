@@ -412,37 +412,29 @@ float BgeEmbeddingDb::dotSimilarity(const float* a, const float* b, int n) {
 // ── Phase 2: Chunked embeddings ────────────────────────────
 
 bool BgeEmbeddingDb::storeChunks(int fileId, const std::vector<ChunkData>& chunks) {
-    if (!m_db) return false;
-    if (chunks.empty()) return false;
-
-    // Delete existing chunks for this file first.
-    deleteChunks(fileId);
-
-    sqlite3_exec(m_db, "BEGIN;", nullptr, nullptr, nullptr);
-    for (const auto& chunk : chunks) {
-        if (static_cast<int>(chunk.embedding.size()) != EMBEDDING_DIM) continue;
-
-        sqlite3_stmt* stmt = nullptr;
-        // v1.7.15: stamp the algorithm version (see storeEmbedding).
-        // v1.7.19: normalized copy — dot-similarity invariant (see the
-        // normalizeInPlace note at the top of this file).
-        const char* sql =
-            "INSERT INTO EmbeddingChunks (file_id, chunk_index, start_offset, end_offset, embedding, created_at, status, algo_version) "
-            "VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now'), 'ready', ?6);";
-        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-            std::vector<float> normalized = chunk.embedding;
-            normalizeInPlace(normalized);
-            sqlite3_bind_int64(stmt, 1, fileId);
-            sqlite3_bind_int(stmt, 2, chunk.chunkIndex);
-            sqlite3_bind_int(stmt, 3, chunk.startOffset);
-            sqlite3_bind_int(stmt, 4, chunk.endOffset);
-            sqlite3_bind_blob(stmt, 5, normalized.data(), EMBEDDING_BYTES, SQLITE_TRANSIENT);
-            sqlite3_bind_int(stmt, 6, kAlgoVersion);
-            sqlite3_step(stmt);
-            sqlite3_finalize(stmt);
+    if (!m_db || fileId<=0 || chunks.empty() || !sqlite3_get_autocommit(m_db)) return false;
+    for(const auto& chunk:chunks) if(static_cast<int>(chunk.embedding.size())!=EMBEDDING_DIM ||
+        chunk.chunkIndex<0 || chunk.startOffset<0 || chunk.endOffset<=chunk.startOffset)return false;
+    if(sqlite3_exec(m_db,"BEGIN IMMEDIATE;",nullptr,nullptr,nullptr)!=SQLITE_OK)return false;
+    const auto rollback=[&]{sqlite3_exec(m_db,"ROLLBACK;",nullptr,nullptr,nullptr);return false;};
+    if(!deleteChunks(fileId))return rollback();
+    sqlite3_stmt* stmt=nullptr;
+    const char* sql="INSERT INTO EmbeddingChunks(file_id,chunk_index,start_offset,end_offset,embedding,created_at,status,algo_version) "
+        "VALUES(?1,?2,?3,?4,?5,strftime('%s','now'),'ready',?6);";
+    if(sqlite3_prepare_v2(m_db,sql,-1,&stmt,nullptr)!=SQLITE_OK){sqlite3_finalize(stmt);return rollback();}
+    try {
+        for(const auto& chunk:chunks){
+            std::vector<float> normalized=chunk.embedding;normalizeInPlace(normalized);
+            sqlite3_bind_int64(stmt,1,fileId);sqlite3_bind_int(stmt,2,chunk.chunkIndex);
+            sqlite3_bind_int(stmt,3,chunk.startOffset);sqlite3_bind_int(stmt,4,chunk.endOffset);
+            sqlite3_bind_blob(stmt,5,normalized.data(),EMBEDDING_BYTES,SQLITE_TRANSIENT);sqlite3_bind_int(stmt,6,kAlgoVersion);
+            if(sqlite3_step(stmt)!=SQLITE_DONE){sqlite3_finalize(stmt);return rollback();}
+            if(sqlite3_reset(stmt)!=SQLITE_OK){sqlite3_finalize(stmt);return rollback();}
+            sqlite3_clear_bindings(stmt);
         }
-    }
-    sqlite3_exec(m_db, "COMMIT;", nullptr, nullptr, nullptr);
+    }catch(...){sqlite3_finalize(stmt);return rollback();}
+    sqlite3_finalize(stmt);
+    if(sqlite3_exec(m_db,"COMMIT;",nullptr,nullptr,nullptr)!=SQLITE_OK)return rollback();
     return true;
 }
 

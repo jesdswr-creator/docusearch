@@ -16,6 +16,8 @@
 #include "../src/database/FileRepository.h"
 #include "../src/core/Types.h"
 #include "../src/core/Constants.h"
+#include "../src/embeddings/BgeEmbeddingDb.h"
+#include <QTemporaryDir>
 
 #include <QtTest/QtTest>
 #include <QDateTime>
@@ -81,6 +83,74 @@ private:
     }
 
 private slots:
+
+    void chunkReplacementNeverLosesCommittedChunksOnFailure() {
+        QTemporaryDir dir;QVERIFY(dir.isValid());Database db;QVERIFY(db.open(dir.filePath("chunk.db")));QVERIFY(Schema::initialize(db));FileRepository repo(db);
+        const auto id=repo.upsertFile(makeRecord("D:/chunk.pdf","body"));QVERIFY(id>0);
+        DocuSearch::BgeEmbeddingDb vectors(db.path());QVERIFY(vectors.open());
+        using Chunk=DocuSearch::BgeEmbeddingDb::ChunkData;
+        const std::vector<float> v(384,1.0f);
+        QVERIFY(vectors.storeChunks(int(id),std::vector<Chunk>{{0,0,100,v},{1,80,180,v}}));
+        const auto ranges=[&]{QList<int> out;sqlite3_stmt* st=nullptr;if(sqlite3_prepare_v2(db.raw(),"SELECT start_offset FROM EmbeddingChunks ORDER BY chunk_index",-1,&st,nullptr)==SQLITE_OK)while(sqlite3_step(st)==SQLITE_ROW)out.append(sqlite3_column_int(st,0));sqlite3_finalize(st);return out;};
+        QCOMPARE(ranges(),(QList<int>{0,80}));
+        QVERIFY(!vectors.storeChunks(int(id),std::vector<Chunk>{{0,0,100,std::vector<float>(1,1.0f)}}));QCOMPARE(ranges(),(QList<int>{0,80}));
+        QVERIFY(db.exec("CREATE TRIGGER reject_second_chunk BEFORE INSERT ON EmbeddingChunks WHEN NEW.chunk_index=1 BEGIN SELECT RAISE(ABORT,'test');END"));
+        QVERIFY(!vectors.storeChunks(int(id),std::vector<Chunk>{{0,5,105,v},{1,85,185,v}}));QCOMPARE(ranges(),(QList<int>{0,80}));
+        QVERIFY(db.exec("DROP TRIGGER reject_second_chunk"));QVERIFY(vectors.storeChunks(int(id),std::vector<Chunk>{{0,5,105,v},{1,85,185,v}}));QCOMPARE(ranges(),(QList<int>{5,85}));
+    }
+
+    void failedCommitKeepsTransactionOwnershipAndNestedGuardDoesNotUndoParent() {
+        std::unique_ptr<Database> db;std::unique_ptr<FileRepository> repo;QVERIFY(setup(db,repo));
+        QVERIFY(db->exec("CREATE TABLE TxnProbe(v INTEGER)"));
+        QVERIFY(db->begin());sqlite3_stmt* pending=nullptr;
+        QCOMPARE(sqlite3_prepare_v2(db->raw(),"INSERT INTO TxnProbe VALUES(1) RETURNING v",-1,&pending,nullptr),SQLITE_OK);
+        QCOMPARE(sqlite3_step(pending),SQLITE_ROW);QVERIFY(!db->commit());QVERIFY(!sqlite3_get_autocommit(db->raw()));
+        sqlite3_finalize(pending);QVERIFY(db->rollback());QVERIFY(sqlite3_get_autocommit(db->raw()));
+        QVERIFY(db->begin());QVERIFY(db->exec("INSERT INTO TxnProbe VALUES(2)"));
+        QVERIFY(db->begin());pending=nullptr;
+        QCOMPARE(sqlite3_prepare_v2(db->raw(),"INSERT INTO TxnProbe VALUES(3) RETURNING v",-1,&pending,nullptr),SQLITE_OK);
+        QCOMPARE(sqlite3_step(pending),SQLITE_ROW);QVERIFY(!db->commit());sqlite3_finalize(pending);
+        QVERIFY(db->rollback());QVERIFY(!sqlite3_get_autocommit(db->raw()));
+        sqlite3_set_authorizer(db->raw(),[](void*,int op,const char*,const char*,const char*,const char*){return op==SQLITE_SAVEPOINT?SQLITE_DENY:SQLITE_OK;},nullptr);
+        bool ok=true;{DocuSearch::TransactionGuard guard(*db,&ok);QVERIFY(!ok);QVERIFY(!guard.commit());}
+        sqlite3_set_authorizer(db->raw(),nullptr,nullptr);QVERIFY(!sqlite3_get_autocommit(db->raw()));QVERIFY(db->commit());QVERIFY(sqlite3_get_autocommit(db->raw()));
+        sqlite3_stmt* check=nullptr;QCOMPARE(sqlite3_prepare_v2(db->raw(),"SELECT v FROM TxnProbe",-1,&check,nullptr),SQLITE_OK);
+        QCOMPARE(sqlite3_step(check),SQLITE_ROW);QCOMPARE(sqlite3_column_int(check,0),2);QCOMPARE(sqlite3_step(check),SQLITE_DONE);sqlite3_finalize(check);
+        QVERIFY(db->exec("BEGIN;INSERT INTO TxnProbe VALUES(4)"));
+        {DocuSearch::TransactionGuard guard(*db,&ok);QVERIFY(!ok);}
+        QVERIFY(!sqlite3_get_autocommit(db->raw()));QVERIFY(db->exec("ROLLBACK"));
+    }
+
+    void contentAndDeleteRollbackOnDerivedFailure() {
+        std::unique_ptr<Database> db;std::unique_ptr<FileRepository> repo;QVERIFY(setup(db,repo));
+        const auto id=repo->upsertFile(makeRecord("D:/atomic.pdf","old body"));QVERIFY(id>0);
+        QVERIFY(repo->updateContent(id,"old body","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));QVERIFY(repo->addTag(id,"keep"));
+        auto text=[&](const char* q){sqlite3_stmt* st=nullptr;QString v;if(sqlite3_prepare_v2(db->raw(),q,-1,&st,nullptr)==SQLITE_OK&&sqlite3_step(st)==SQLITE_ROW)v=QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st,0)));sqlite3_finalize(st);return v;};
+        sqlite3_set_authorizer(db->raw(),[](void*,int op,const char* table,const char*,const char*,const char*){
+            return op==SQLITE_INSERT && table && QByteArray(table)=="SearchIndex"?SQLITE_DENY:SQLITE_OK;
+        },nullptr);
+        QVERIFY(!repo->updateContent(id,"new body","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));
+        sqlite3_set_authorizer(db->raw(),nullptr,nullptr);
+        QCOMPARE(text("SELECT extracted_text FROM DocumentText"),QString("old body"));QCOMPARE(text("SELECT content FROM SearchIndex"),QString("old body"));
+        QVERIFY(db->exec(QString("INSERT INTO BgeEmbeddings(file_id,embedding) VALUES(%1,x'00')").arg(id)));
+        QVERIFY(db->exec("CREATE TRIGGER refuse_vector BEFORE DELETE ON BgeEmbeddings BEGIN SELECT RAISE(ABORT,'test');END"));
+        QVERIFY(!repo->deleteFile(id));FileRecord r;QVERIFY(repo->getById(id,r));QCOMPARE(r.tags,QStringList{"keep"});
+        QCOMPARE(text("SELECT extracted_text FROM DocumentText"),QString("old body"));QCOMPARE(text("SELECT content FROM SearchIndex"),QString("old body"));
+        QVERIFY(db->exec("DROP TRIGGER refuse_vector"));QVERIFY(repo->deleteFile(id));QVERIFY(!repo->getById(id,r));QVERIFY(!repo->deleteFile(id));QVERIFY(sqlite3_get_autocommit(db->raw()));
+    }
+
+    void cachedUpsertCompletesWriteAndReleasesReadCursor() {
+        std::unique_ptr<Database> db;std::unique_ptr<FileRepository> repo;
+        QVERIFY(setup(db,repo));FileRecord r=makeRecord("D:/committed.pdf","body");
+        const auto id=repo->upsertFile(r);QVERIFY(id>0);
+        auto allIdle=[&]{sqlite3_stmt* st=nullptr;while((st=sqlite3_next_stmt(db->raw(),st)))if(sqlite3_stmt_busy(st))return false;return true;};
+        QVERIFY(allIdle());QVERIFY(sqlite3_get_autocommit(db->raw()));
+        QCOMPARE(repo->upsertFile(r),id); // unchanged row uses cached SELECT
+        QVERIFY(allIdle());QVERIFY(sqlite3_get_autocommit(db->raw()));
+        r.size+=9;QCOMPARE(repo->upsertFile(r),id);QVERIFY(allIdle());
+        QCOMPARE(sqlite3_exec(db->raw(),"BEGIN IMMEDIATE;UPDATE Files SET is_favorite=1;COMMIT;",nullptr,nullptr,nullptr),SQLITE_OK);
+        FileRecord actual;QVERIFY(repo->getById(id,actual));QVERIFY(actual.isFavorite);QCOMPARE(actual.size,r.size);
+    }
 
     void pairedRenamePreservesIdentityAndRollsBackConflict() {
         std::unique_ptr<Database> db;std::unique_ptr<FileRepository> repo;

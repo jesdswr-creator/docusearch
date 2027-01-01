@@ -214,7 +214,12 @@ private slots:
         QTemporaryDir dir;QVERIFY(dir.isValid());
         QImage blank(1200,400,QImage::Format_RGB32);blank.fill(Qt::white);
         const QString blankPath=dir.filePath(QStringLiteral("blank.png"));QVERIFY(blank.save(blankPath));
-        QImage text=blank.copy();QPainter painter(&text);QFont font("Arial");font.setPixelSize(80);font.setBold(true);painter.setFont(font);painter.setPen(Qt::black);painter.drawText(QRect(40,40,1100,300),Qt::AlignCenter,QStringLiteral("CLEAR TEST 527"));painter.end();
+        QString fixture=QFINDTESTDATA("fixtures/ocr_known_text.png");
+        if(fixture.isEmpty()) fixture=QCoreApplication::applicationDirPath()+"/fixtures/ocr_known_text.png";
+        const QImage text(fixture);QVERIFY2(!text.isNull(),qPrintable(fixture));
+        QCOMPARE(text.size(),blank.size());
+        int ink=0;for(int y=0;y<text.height();++y)for(int x=0;x<text.width();++x)if(qGray(text.pixel(x,y))<128)++ink;
+        QVERIFY2(ink>2000,"Known-text fixture must actually contain dark text pixels");
         const QString textPath=dir.filePath(QStringLiteral("document.png"));QVERIFY(text.save(textPath));
         for(const QString& path:{blankPath,textPath}) {
             QProcess proc;proc.setProgram(helper);proc.setArguments({path});proc.start();QVERIFY(proc.waitForStarted(5000));QVERIFY(proc.waitForFinished(30000));

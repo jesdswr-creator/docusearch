@@ -238,7 +238,7 @@ bool Schema::createSchemaV1(Database& db) {
     };
 
     bool ok = true;
-    db.begin();
+    if(!db.begin())return false;
     for (const auto& s : stmts) {
         if (!db.exec(s)) {
             ok = false;
@@ -252,7 +252,7 @@ bool Schema::createSchemaV1(Database& db) {
         // silently skipped on existing databases (see initialize()).
         // Fresh databases are stamped by initialize(); migrated ones by
         // migrate() at the end of their upgrade.
-        db.commit();
+        if(!db.commit()){db.rollback();return false;}
         DS_INFO("Database", "Schema v1 initialized.");
     } else {
         db.rollback();

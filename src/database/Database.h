@@ -71,12 +71,11 @@ class TransactionGuard {
 public:
     explicit TransactionGuard(Database& db, bool* ok = nullptr);
     ~TransactionGuard();
-    void commit();
-    void rollback();
+    bool commit();
+    bool rollback();
 private:
     Database& db_;
-    bool      committed_ = false;
-    bool*     ok_;
+    bool active_ = false;
 };
 
 } // namespace DocuSearch

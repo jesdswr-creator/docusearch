@@ -38,29 +38,32 @@
 
 namespace DocuSearch {
 namespace {
-// A flagged scan remains pending even when a partial native text layer exists.
-void writeOcrState(sqlite3* raw, qint64 fileId, const char* indexing, const char* ocr) {
-    if (!raw) return;
-    sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(raw,
-            "UPDATE Files SET indexing_status=?1, ocr_status=?2 WHERE id=?3;",
-            -1, &st, nullptr) != SQLITE_OK) return;
-    sqlite3_bind_text(st, 1, indexing, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 2, ocr, -1, SQLITE_STATIC);
-    sqlite3_bind_int64(st, 3, fileId);
-    sqlite3_step(st);
-    sqlite3_finalize(st);
-}
-void clearEmbeddings(sqlite3* raw, qint64 id) {
-    for (const char* sql : {"DELETE FROM BgeEmbeddings WHERE file_id=?1;",
-                            "DELETE FROM EmbeddingChunks WHERE file_id=?1;"}) {
-        sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(raw, sql, -1, &st, nullptr) == SQLITE_OK) {
-            sqlite3_bind_int64(st, 1, id);
-            sqlite3_step(st);
-            sqlite3_finalize(st);
-        }
-    }
+// All native-result writes are one checked savepoint (also usable inside
+// a caller-owned metadata transaction). No stale FTS or vector rows survive
+// a committed new text; failures keep the previous coherent state.
+bool persistNativeResult(sqlite3* raw,qint64 id,const QString& path,const QString& ext,
+                         const QString& filename,const QString& text,const QString& source,
+                         bool needsOcr,bool skipped=false) {
+    if(!raw || id<=0)return false;
+    auto statement=[&](const char* sql,const auto& bind) {sqlite3_stmt* st=nullptr;bool ok=false;
+        if(sqlite3_prepare_v2(raw,sql,-1,&st,nullptr)==SQLITE_OK){bind(st);ok=sqlite3_step(st)==SQLITE_DONE;}
+        sqlite3_finalize(st);return ok;};
+    const auto bindId=[&](sqlite3_stmt* st){sqlite3_bind_int64(st,1,id);};
+    const auto bindText=[](sqlite3_stmt* st,int i,const QString& value){const auto b=value.toUtf8();sqlite3_bind_text(st,i,b.constData(),b.size(),SQLITE_TRANSIENT);};
+    if(sqlite3_exec(raw,"SAVEPOINT docusearch_native_result;",nullptr,nullptr,nullptr)!=SQLITE_OK)return false;
+    bool ok=statement("UPDATE Files SET indexing_status=?2,ocr_status=?3 WHERE id=?1 AND path=?4 AND extension=?5;",
+        [&](sqlite3_stmt* st){bindId(st);bindText(st,2,skipped?QStringLiteral("skipped"):(needsOcr?QStringLiteral("needs_ocr"):QStringLiteral("content_done")));
+          bindText(st,3,needsOcr?QStringLiteral("pending"):QStringLiteral("not_needed"));bindText(st,4,path);bindText(st,5,ext);}) && sqlite3_changes(raw)==1;
+    if(ok)ok=statement("INSERT INTO DocumentText(file_id,extracted_text,text_source,char_count,updated_at) VALUES(?1,?2,?3,?4,?5) "
+        "ON CONFLICT(file_id) DO UPDATE SET extracted_text=excluded.extracted_text,text_source=excluded.text_source,char_count=excluded.char_count,updated_at=excluded.updated_at;",
+        [&](sqlite3_stmt* st){bindId(st);bindText(st,2,text);bindText(st,3,source);sqlite3_bind_int64(st,4,text.size());sqlite3_bind_int64(st,5,QDateTime::currentSecsSinceEpoch());});
+    for(const char* query:{"DELETE FROM SearchIndex WHERE file_id=?1;","DELETE FROM BgeEmbeddings WHERE file_id=?1;","DELETE FROM EmbeddingChunks WHERE file_id=?1;"})
+        if(ok)ok=statement(query,bindId);
+    if(ok&&!text.isEmpty())ok=statement("INSERT INTO SearchIndex(filename,content,path,extension,file_id) VALUES(?2,?3,?4,?5,?1);",
+        [&](sqlite3_stmt* st){bindId(st);bindText(st,2,filename);bindText(st,3,text);bindText(st,4,path);bindText(st,5,ext);});
+    if(ok)ok=sqlite3_exec(raw,"RELEASE SAVEPOINT docusearch_native_result;",nullptr,nullptr,nullptr)==SQLITE_OK;
+    if(!ok){sqlite3_exec(raw,"ROLLBACK TO SAVEPOINT docusearch_native_result; RELEASE SAVEPOINT docusearch_native_result;",nullptr,nullptr,nullptr);DS_WARN("Extract","Native result transaction failed; previous index retained.");}
+    return ok;
 }
 } // namespace
 
@@ -107,94 +110,25 @@ ExtractionController::ExtractionController(QObject* parent)
                 extractedText = extractedText.left(Constants::kMaxExtractTextChars) + "\n\n[... text truncated for memory ...]";
             }
 
-            if (raw) {
-                // v1.7.9: write DocumentText EVEN when the extracted text
-                // is empty — an empty-but-valid document is DONE; leaving
-                // no row made the integrity pass requeue it on every
-                // launch. SearchIndex still only gets real content.
-                QByteArray textBytes = extractedText.toUtf8();
-                QByteArray srcBytes = source.toUtf8();
-                qint64 charCount = extractedText.size();
-                qint64 now = QDateTime::currentSecsSinceEpoch();
-
-                sqlite3_stmt* upd = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "INSERT INTO DocumentText (file_id, extracted_text, text_source, char_count, updated_at) "
-                    "VALUES (?1, ?2, ?3, ?4, ?5) "
-                    "ON CONFLICT(file_id) DO UPDATE SET "
-                    "  extracted_text=excluded.extracted_text, "
-                    "  text_source=excluded.text_source, "
-                    "  char_count=excluded.char_count, "
-                    "  updated_at=excluded.updated_at;",
-                    -1, &upd, nullptr);
-                if (upd) {
-                    sqlite3_bind_int64(upd, 1, item.fileId);
-                    sqlite3_bind_text(upd, 2, textBytes.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(upd, 3, srcBytes.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(upd, 4, charCount);
-                    sqlite3_bind_int64(upd, 5, now);
-                    sqlite3_step(upd);
-                    sqlite3_finalize(upd);
-                }
-
-                if (result.needsOcr) {
-                    writeOcrState(raw, item.fileId, "needs_ocr", "pending");
-                    clearEmbeddings(raw, item.fileId);
-                    state->discoveredOcr = true;
-                } else {
-                    execFileContentDone(raw, item.fileId);
-                }
-
-                sqlite3_stmt* del = nullptr;
-                sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id=?1;",
-                                   -1, &del, nullptr);
-                if (del) {
-                    sqlite3_bind_int64(del, 1, item.fileId);
-                    sqlite3_step(del);
-                    sqlite3_finalize(del);
-                }
-
-                if (!extractedText.isEmpty()) {
-                    QByteArray fn = state->currentFileName.toUtf8();
-                    QByteArray pth = item.path.toUtf8();
-                    QByteArray ext = item.ext.toUtf8();
-                    sqlite3_stmt* ins = nullptr;
-                    sqlite3_prepare_v2(raw,
-                        "INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                        "VALUES (?1, ?2, ?3, ?4, ?5);",
-                        -1, &ins, nullptr);
-                    if (ins) {
-                        sqlite3_bind_text(ins, 1, fn.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 2, textBytes.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 3, pth.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 4, ext.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_int64(ins, 5, item.fileId);
-                        sqlite3_step(ins);
-                        sqlite3_finalize(ins);
-                    }
-                }
-
-                // NOTE: BGE embedding generation during extraction is DISABLED.
-                // (Runs on the dedicated embedding pool via the AI backfill
-                // instead — see EmbeddingController::ensureBackfill().)
-
-                ++state->done;
-            } else {
-                ++state->failed;
-            }
+            const QFileInfo latest(item.path);
+            const bool unchanged=latest.exists()&&latest.size()==state->currentSize&&
+                latest.lastModified().toMSecsSinceEpoch()==state->currentModifiedMs&&(!m_pathGate||m_pathGate(item.path));
+            const bool committed=unchanged&&persistNativeResult(raw,item.fileId,item.path,item.ext,state->currentFileName,
+                extractedText,source,result.needsOcr);
+            if(committed){++state->done;if(result.needsOcr)state->discoveredOcr=true;m_filesCompleted.fetch_add(1);}
+            else {++state->failed;state->writeRetryNeeded=true;}
         } catch (const std::exception& e) {
             DS_WARN("Extract", QString("Post-extract error: %1").arg(e.what()));
             const auto st = m_session;
-            if (st) ++st->failed;
+            if (st) {++st->failed;st->writeRetryNeeded=true;}
         } catch (...) {
             const auto st = m_session;
-            if (st) ++st->failed;
+            if (st) {++st->failed;st->writeRetryNeeded=true;}
         }
 
         // v1.7.4: refresh the "N indexed" badge after EVERY file so the
         // counter visibly climbs while extraction runs.
         emit statsDirty();
-        m_filesCompleted.fetch_add(1);
         if (m_session) ++m_session->idx;
     });
 }
@@ -496,14 +430,14 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 emit statusMessage(
                     QString("Extraction complete: %1 succeeded, %2 failed (out of %3).")
                         .arg(state->done).arg(state->failed).arg(state->total), 8000);
-                emit sessionFinished(state->done, state->failed, state->total, true);
+                emit sessionFinished(state->done,state->failed,state->total,!state->writeRetryNeeded&&!state->moreOcr);
 
                 // v1.7.10: the first FULL drain is done — first run is
                 // over. The app persists firstRunDone so later sessions
                 // return to the conservative 30-file/60 s cadence. (OCR
                 // tasks may still be in flight; they complete on the
                 // pool independently.)
-                if (m_firstRunMode && !state->moreOcr) {
+                if (m_firstRunMode && !state->moreOcr && !state->writeRetryNeeded) {
                     m_firstRunMode = false;
                     emit firstRunDrainComplete();
                     DS_INFO("Extract", "First-run extraction drain complete.");
@@ -519,14 +453,15 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // the rest of the backlog with the same battle-tested
                 // queue.
                 emit backfillWakeRequested();
-                if (state->discoveredOcr || state->moreOcr) emit autoRearmRequested(1500);
+                if (state->writeRetryNeeded) emit autoRearmRequested(30000);
+                else if (state->discoveredOcr || state->moreOcr) emit autoRearmRequested(1500);
             } else {
                 emit statusMessage(
-                    QString("Extracted %1 of %2 — next batch runs automatically "
+                    QString("Processed %1 of %2 — next batch runs automatically "
                             "%3 (Extract = start now).")
                         .arg(state->done + state->failed).arg(state->total)
-                        .arg(m_firstRunMode ? QStringLiteral("in 3 seconds")
-                                            : QStringLiteral("in 1 minute")), 8000);
+                        .arg(state->writeRetryNeeded ? QStringLiteral("in 30 seconds (commit retry)") :
+                             (m_firstRunMode ? QStringLiteral("in 3 seconds") : QStringLiteral("in 1 minute"))), 8000);
                 emit sessionFinished(state->done, state->failed, state->total, false);
                 // Auto-continue: drain the queue without the user having to
                 // click Extract after every 30-file batch. The 200ms per-file
@@ -534,8 +469,8 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // removes the mandatory click between batches.
                 // v1.7.10: first-run mode re-arms after 3 s so a new index
                 // drains continuously instead of taking minutes per batch.
-                emit autoRearmRequested(state->discoveredOcr ? 1500 :
-                                         (m_firstRunMode ? 3 * 1000 : 60 * 1000));
+                emit autoRearmRequested(state->writeRetryNeeded ? 30000 : (state->discoveredOcr ? 1500 :
+                                         (m_firstRunMode ? 3 * 1000 : 60 * 1000)));
             }
             return;
         }
@@ -610,6 +545,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 }
                 state->current = item;
                 state->currentFileName = fi.fileName();
+                state->currentSize=fi.size();state->currentModifiedMs=fi.lastModified().toMSecsSinceEpoch();
                 m_inFlight = true;
                 const ExtractionTodo cur = item;
                 m_watcher->setFuture(QtConcurrent::run(
@@ -748,6 +684,7 @@ bool ExtractionController::noteOcrResult(qint64 fileId, const OcrResult& result,
                 m_ocrTextCount = m_ocrNoTextCount = m_ocrErrors = 0;
                 return persisted;
             }
+            const bool delayedNativeRetry=m_session && m_session->writeRetryNeeded;
             const int finished = m_ocrExpected;
             const int textCount=m_ocrTextCount, noTextCount=m_ocrNoTextCount, errors=m_ocrErrors;
             m_ocrTextCount=m_ocrNoTextCount=m_ocrErrors=0;
@@ -766,7 +703,7 @@ bool ExtractionController::noteOcrResult(qint64 fileId, const OcrResult& result,
                     .arg(finished).arg(textCount).arg(noTextCount).arg(errors), 6000);
             emit sessionFinished(textCount+noTextCount, errors, finished, false);
             // Re-arm extraction: any remaining text batches continue.
-            emit autoRearmRequested(1500);
+            emit autoRearmRequested(delayedNativeRetry?30000:1500);
         }
     }
     return persisted;
@@ -910,124 +847,35 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
     if (!fi.exists()) return false;
 
     FileRecord r;
-    r.path         = FileUtils::toNative(path);
-    r.filename     = fi.fileName();
-    r.extension    = FileUtils::extensionOf(path);
-    r.size         = fi.size();
-    r.createdDate  = fi.birthTime();
-    r.modifiedDate = fi.lastModified();
-    r.indexingStatus = Constants::IndexingStatus::kPending;
-    r.ocrStatus      = Constants::OcrStatus::kPending;
-    m_repo->upsertFile(r);
-
-    FileRecord recForGuard;
-    if (!m_repo->getByPath(r.path, recForGuard)) return true;
-    if (!m_dupGuard.tryEnqueue(recForGuard.id)) return true;  // session already owns it
-
-    // Extract text immediately for the new/changed file (single-file
-    // extraction — fast and non-blocking enough for the main thread).
-    if (fi.size() <= Constants::kMaxFilesizeToExtract) {
-        try {
-            if (!m_workerFn) {
-                m_dupGuard.dequeue(recForGuard.id);
-                DS_WARN("Watcher",
-                    "No worker function wired — single-file extraction "
-                    "pipeline was never connected (wiring bug).");
-                return true;
-            }
-            auto result = m_workerFn(path, ext);
-            QString extractedText = result.text.trimmed().isEmpty() ? QString() : result.text;
-            if (extractedText.size() > Constants::kMaxExtractTextChars) {
-                extractedText = extractedText.left(Constants::kMaxExtractTextChars);
-            }
-
-            sqlite3* raw = m_db->raw();
-            if (!raw) {
-                m_dupGuard.dequeue(recForGuard.id);
-                return true;
-            }
-
-            FileRecord rec;
-            if (!m_repo->getByPath(r.path, rec)) {
-                m_dupGuard.dequeue(recForGuard.id);
-                return true;  // row vanished
-            }
-            const qint64 fileId = rec.id;
-
-            {
-                // Record empty and partial native results too, replacing
-                // stale content when a watched file becomes a scanned PDF.
-                const qint64 now = QDateTime::currentSecsSinceEpoch();
-                sqlite3_stmt* upd = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "INSERT INTO DocumentText (file_id, extracted_text, text_source, char_count, updated_at) "
-                    "VALUES (?1, ?2, ?3, ?4, ?5) "
-                    "ON CONFLICT(file_id) DO UPDATE SET "
-                    "  extracted_text=excluded.extracted_text, "
-                    "  text_source=excluded.text_source, "
-                    "  char_count=excluded.char_count, "
-                    "  updated_at=excluded.updated_at;",
-                    -1, &upd, nullptr);
-                if (upd) {
-                    QByteArray textBytes = extractedText.toUtf8();
-                    QByteArray srcBytes = (result.source.isEmpty() ? "native" : result.source).toUtf8();
-                    sqlite3_bind_int64(upd, 1, fileId);
-                    sqlite3_bind_text(upd, 2, textBytes.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(upd, 3, srcBytes.constData(), -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(upd, 4, extractedText.size());
-                    sqlite3_bind_int64(upd, 5, now);
-                    sqlite3_step(upd);
-                    sqlite3_finalize(upd);
-
-                    // Update Files status without losing an OCR request.
-                    if (result.needsOcr) {
-                        writeOcrState(raw, fileId, "needs_ocr", "pending");
-                        if (m_session) m_session->discoveredOcr = true;
-                        else emit autoRearmRequested(1500);
-                    } else {
-                        execFileContentDone(raw, fileId);
-                    }
-
-                    // Update SearchIndex (delete + insert = clean FTS row).
-                    sqlite3_stmt* del = nullptr;
-                    sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id=?1;", -1, &del, nullptr);
-                    if (del) { sqlite3_bind_int64(del, 1, fileId); sqlite3_step(del); sqlite3_finalize(del); }
-
-                    QByteArray fn = fi.fileName().toUtf8();
-                    QByteArray pth = r.path.toUtf8();
-                    QByteArray extB = ext.toUtf8();
-                    sqlite3_stmt* ins = nullptr;
-                    sqlite3_prepare_v2(raw,
-                        "INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                        "VALUES (?1, ?2, ?3, ?4, ?5);",
-                        -1, &ins, nullptr);
-                    if (ins) {
-                        sqlite3_bind_text(ins, 1, fn.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 2, textBytes.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 3, pth.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_text(ins, 4, extB.constData(), -1, SQLITE_TRANSIENT);
-                        sqlite3_bind_int64(ins, 5, fileId);
-                        sqlite3_step(ins);
-                        sqlite3_finalize(ins);
-                    }
-                }
-            }
-
-            // v1.7.5: the file's content just changed — any stored AI
-            // embedding was computed from the OLD text and must not
-            // survive. Drop both embedding tables for this file; the
-            // background backfill queue re-embeds it from the new text
-            // (EmbeddingController::ensureBackfill runs ONNX off the
-            // main thread).
-            clearEmbeddings(raw, fileId);
-            emit backfillWakeRequested();
-        } catch (...) {
-            // Extraction failed — file stays as 'pending', user can retry.
-            DS_INFO("Watcher", "Extraction failed for: " + path);
+    r.path=FileUtils::toNative(path);r.filename=fi.fileName();r.extension=ext;r.size=fi.size();
+    r.createdDate=fi.birthTime();r.modifiedDate=fi.lastModified();r.indexingStatus=Constants::IndexingStatus::kMetadataOnly;r.ocrStatus=Constants::OcrStatus::kPending;
+    FileRecord existing;const bool known=m_repo->getByPath(r.path,existing);
+    if(known&&!m_dupGuard.tryEnqueue(existing.id))return true; // current session owns this ID
+    const auto releaseGuard=[&]{if(known)m_dupGuard.dequeue(existing.id);};
+    try {
+        const bool skipped=fi.size()>Constants::kMaxFilesizeToExtract;
+        ExtractionResult result;
+        if(!skipped) {
+            if(!m_workerFn){releaseGuard();return false;}
+            result=m_workerFn(path,ext);
         }
-    }
-    m_dupGuard.dequeue(recForGuard.id);
-    return true;
+        const QFileInfo latest(path);
+        if(!latest.exists()||latest.size()!=r.size||latest.lastModified()!=r.modifiedDate||!m_db->begin()){releaseGuard();return false;}
+        bool ok=false;
+        try {
+            const auto id=m_repo->upsertFile(r);
+            QString text=result.text.trimmed().isEmpty()?QString():result.text;
+            if(text.size()>Constants::kMaxExtractTextChars)text=text.left(Constants::kMaxExtractTextChars);
+            ok=id>0&&persistNativeResult(m_db->raw(),id,r.path,r.extension,r.filename,text,
+                result.source.isEmpty()?QStringLiteral("native"):result.source,result.needsOcr,skipped);
+            if(ok)ok=m_db->commit();
+        } catch(...) {ok=false;}
+        if(!ok)m_db->rollback();
+        releaseGuard();
+        if(!ok)return false;
+        if(result.needsOcr){if(m_session)m_session->discoveredOcr=true;else emit autoRearmRequested(1500);}
+        emit backfillWakeRequested();emit statsDirty();return true;
+    }catch(...){releaseGuard();return false;}
 }
 
 // ============================================================

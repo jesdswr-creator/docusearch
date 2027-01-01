@@ -99,7 +99,7 @@ private slots:
     // PHASE 1: Memory pressure handlers
     void refreshMemoryStatus();
 
-    bool extractAndIndexFile(const QString& path);
+    void queueWatcherRefresh();
     void onSavedSearchSelected(const QString& name);
     void onTagAdded(qint64 fileId, const QString& tag);
     void onTagRemoved(qint64 fileId, const QString& tag);
@@ -188,8 +188,7 @@ public:
     std::unique_ptr<GracefulDegradation> degradation_;
     qint64 lastSearchLatencyMs_ = 0;
     
-    QHash<QString, qint64> fileEventDebounce_;
-    QTimer* fileEventDebounceTimer_ = nullptr;
+    QTimer* watcherRefreshTimer_ = nullptr;
 
     QWidget*        titleBar_             = nullptr;
     QLabel*         appLogoLbl_           = nullptr;

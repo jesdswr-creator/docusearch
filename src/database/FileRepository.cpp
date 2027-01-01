@@ -109,18 +109,31 @@ qint64 FileRepository::upsertFile(const FileRecord& r) {
     const int rc = sqlite3_step(upsertStmt_);
     if (rc == SQLITE_ROW) {
         id = sqlite3_column_int64(upsertStmt_, 0);
+        // RETURNING is a write cursor. Reading its one returned row
+        // does not finish the statement or commit the implicit write.
+        // Reset/reuse only AFTER stepping to SQLITE_DONE, so unrelated
+        // OCR savepoints, backup/reset, and renames can commit.
+        const int finishRc=sqlite3_step(upsertStmt_);
+        if(finishRc!=SQLITE_DONE) {
+            DS_ERROR("Repo",QString("upsertFile completion failed: %1").arg(sqlite3_errmsg(raw)));
+            id=0;
+        }
     } else if (rc == SQLITE_DONE) {
         // Conflict with an unchanged row (no update happened) - resolve
-        // the existing id through the cached lookup.
+        // the existing id through the cached lookup and release it too.
         sqlite3_reset(idLookupStmt_);
         sqlite3_clear_bindings(idLookupStmt_);
         bindText(idLookupStmt_, 1, r.path);
         if (sqlite3_step(idLookupStmt_) == SQLITE_ROW)
             id = sqlite3_column_int64(idLookupStmt_, 0);
+        if (sqlite3_reset(idLookupStmt_)!=SQLITE_OK) id=0;
+        sqlite3_clear_bindings(idLookupStmt_);
     } else {
         DS_ERROR("Repo", QString("upsertFile step failed: %1")
                              .arg(sqlite3_errmsg(raw)));
     }
+    if (sqlite3_reset(upsertStmt_)!=SQLITE_OK) id=0;
+    sqlite3_clear_bindings(upsertStmt_);
     return id;
 }
 
@@ -129,9 +142,7 @@ bool FileRepository::updateContent(qint64 fileId, const QString& text,
                                    const QString& indexingStatus,
                                    const QString& ocrStatus) {
     sqlite3* raw = db_.raw();
-    if (!raw) return false;
-
-    db_.begin();
+    if (!raw || fileId<=0 || !db_.begin()) return false;
     // Upsert document text
     sqlite3_stmt* s = nullptr;
     constexpr const char* kSql =
@@ -175,11 +186,8 @@ bool FileRepository::updateContent(qint64 fileId, const QString& text,
 
     // Update FTS
     FileRecord r;
-    if (getById(fileId, r)) {
-        ftsUpsert(fileId, r.filename, text, r.path, r.extension);
-    }
-
-    db_.commit();
+    if (!getById(fileId,r) || !ftsUpsert(fileId,r.filename,text,r.path,r.extension)) {db_.rollback();return false;}
+    if (!db_.commit()) {db_.rollback();return false;}
     return true;
 }
 
@@ -204,40 +212,23 @@ bool FileRepository::updateStatus(qint64 fileId, const QString& indexingStatus,
 }
 
 bool FileRepository::deleteFile(qint64 fileId) {
-    sqlite3* raw = db_.raw();
-    if (!raw) return false;
-    db_.begin();
-    // Cascade deletes handle Tags, Notes, DocumentText.
-    sqlite3_stmt* s = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM Files WHERE id = ?1;", -1, &s, nullptr);
-    sqlite3_bind_int64(s, 1, fileId);
-    const int rc = sqlite3_step(s);
-    sqlite3_finalize(s);
-
-    sqlite3_stmt* s2 = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id = ?1;", -1, &s2, nullptr);
-    sqlite3_bind_int64(s2, 1, fileId);
-    sqlite3_step(s2);
-    sqlite3_finalize(s2);
-
-    // Also delete BGE embedding (no FK cascade on this table — explicit delete).
-    sqlite3_stmt* s3 = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM BgeEmbeddings WHERE file_id = ?1;", -1, &s3, nullptr);
-    sqlite3_bind_int64(s3, 1, fileId);
-    sqlite3_step(s3);
-    sqlite3_finalize(s3);
-
-    // v1.7.4: also delete the chunked embeddings. Orphan chunk rows kept
-    // feeding deleted/moved files back into semantic ("AI") search — the
-    // chunk scan never joined Files, so ghost hits kept resurfacing.
-    sqlite3_stmt* s4 = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM EmbeddingChunks WHERE file_id = ?1;", -1, &s4, nullptr);
-    sqlite3_bind_int64(s4, 1, fileId);
-    sqlite3_step(s4);
-    sqlite3_finalize(s4);
-
-    db_.commit();
-    return rc == SQLITE_DONE;
+    sqlite3* raw=db_.raw();
+    if(!raw || fileId<=0 || !db_.begin())return false;
+    // Derived rows, events, and the Files row are one all-or-nothing write.
+    // Files FK cascade removes its Tags, Notes and DocumentText.
+    bool first=true;
+    for(const char* sql:{"DELETE FROM Files WHERE id=?1;","DELETE FROM SearchIndex WHERE file_id=?1;",
+            "DELETE FROM BgeEmbeddings WHERE file_id=?1;","DELETE FROM EmbeddingChunks WHERE file_id=?1;",
+            "DELETE FROM IndexingLog WHERE file_id=?1;"}) {
+        sqlite3_stmt* st=nullptr;
+        if(sqlite3_prepare_v2(raw,sql,-1,&st,nullptr)!=SQLITE_OK){sqlite3_finalize(st);db_.rollback();return false;}
+        sqlite3_bind_int64(st,1,fileId);const bool ok=sqlite3_step(st)==SQLITE_DONE;
+        const bool found=sqlite3_changes(raw)==1;sqlite3_finalize(st);
+        if(!ok || (first && !found)){db_.rollback();return false;}
+        first=false;
+    }
+    if(!db_.commit()){db_.rollback();return false;}
+    return true;
 }
 
 bool FileRepository::deleteByPath(const QString& path) {
@@ -721,16 +712,16 @@ bool FileRepository::ftsUpsert(qint64 fileId, const QString& filename,
     if (!raw) return false;
     // Delete existing FTS row, then insert.
     sqlite3_stmt* del = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id = ?1;",
-                       -1, &del, nullptr);
+    if(sqlite3_prepare_v2(raw,"DELETE FROM SearchIndex WHERE file_id=?1;",-1,&del,nullptr)!=SQLITE_OK) {sqlite3_finalize(del);return false;}
     sqlite3_bind_int64(del, 1, fileId);
-    sqlite3_step(del);
+    const bool deleted=sqlite3_step(del)==SQLITE_DONE;
     sqlite3_finalize(del);
+    if(!deleted)return false;
 
     sqlite3_stmt* ins = nullptr;
-    sqlite3_prepare_v2(raw,
+    if(sqlite3_prepare_v2(raw,
         "INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-        "VALUES (?1, ?2, ?3, ?4, ?5);", -1, &ins, nullptr);
+        "VALUES (?1, ?2, ?3, ?4, ?5);", -1, &ins, nullptr)!=SQLITE_OK){sqlite3_finalize(ins);return false;}
     bindText(ins, 1, filename);
     bindText(ins, 2, content);
     bindText(ins, 3, path);
