@@ -132,7 +132,7 @@ private slots:
     void purgeFolderFromIndex(const QString& folder);
     int purgeStaleRows(const QStringList& paths, const QString& context);
     void purgeNonIndexableRows();
-    void removeAndRebuildDatabase();
+    bool removeAndRebuildDatabase();
     void showWelcomeDialog();
     void showStatsAndHealth();
     HealthMetrics collectHealthMetrics() const;

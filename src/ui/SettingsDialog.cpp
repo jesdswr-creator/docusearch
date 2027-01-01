@@ -502,7 +502,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     // index database and rebuild it from the configured folders.
     auto* removeDbBtn = new QPushButton("Remove Database (Reset)...", this);
     removeDbBtn->setToolTip(
-        "Deletes the entire search index database and starts fresh.\n"
+        "Clears the search index and starts fresh (preferences kept).\n"
         "Your files on disk are NOT touched - only the index.\n"
         "The configured folders are re-scanned automatically.");
     bkLay->addWidget(backupBtn);
@@ -787,17 +787,17 @@ void SettingsDialog::onRemoveDbNow() {
     const auto ret = QMessageBox::warning(
         this, QStringLiteral("Remove Database"),
         QStringLiteral(
-            "This deletes the ENTIRE search index database:\n\n"
+            "This clears the ENTIRE search index:\n\n"
             "  • every indexed file entry, extracted text and AI embedding\n"
             "  • tags, notes and saved searches\n\n"
             "Your files on disk are NOT touched — only the index. The "
-            "configured folders are re-scanned automatically afterwards.\n\n"
+            "configured folders are re-scanned automatically afterwards. Preferences and backups are kept.\n\n"
             "Remove the database and rebuild the index from scratch?"),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (ret != QMessageBox::Yes) return;
 
+    // MainWindow closes this dialog only after the reset commits.
     emit removeDatabaseRequested();
-    accept();   // the dialog's job is done
 }
 
 } // namespace DocuSearch

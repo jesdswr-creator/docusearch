@@ -25,6 +25,8 @@
 #include "SehTranslator.h"
 #include "database/FileRepository.h"
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QSharedPointer>
@@ -265,6 +267,18 @@ void ExtractionController::invalidateSession()
         m_timer->deleteLater();
         m_timer = nullptr;
     }
+}
+
+void ExtractionController::invalidateForIndexReset()
+{
+    invalidateSession();
+    // The caller drained our pool before the database transaction. Consume
+    // ONLY this watcher's already-posted future notifications while the
+    // old session is invalid, before it can ever be reused for new work.
+    if (m_watcher)
+        QCoreApplication::sendPostedEvents(m_watcher, QEvent::FutureCallOut);
+    m_running.store(false);
+    emit extractingChanged(false);
 }
 
 void ExtractionController::cancelSession()

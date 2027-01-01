@@ -325,9 +325,10 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
     // the fallback for standalone use. Sharing the global pool with the
     // folder scan made batches queue behind walk/hash tasks.
     auto* watcher = new QFutureWatcher<void>(this);
+    const auto generation = m_batchSignalGeneration;
     auto future = QtConcurrent::run(
         m_pool ? m_pool : QThreadPool::globalInstance(),
-        [this, watcher, engine, database, fileIds, texts, total]() {
+        [this, watcher, engine, database, fileIds, texts, total, generation]() {
         // CRITICAL: install the SEH translator ON THIS THREAD.
         // _set_se_translator() is per-thread; without this, an access
         // violation inside ONNX Runtime would crash the process instead
@@ -415,12 +416,14 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                 ++fail;
             }
             // Emit progress on the main thread.
-            QMetaObject::invokeMethod(this, [this, i, total]() {
-                emit embeddingProgress(i + 1, total);
+            QMetaObject::invokeMethod(this, [this, i, total, generation]() {
+                if (generation == m_batchSignalGeneration)
+                    emit embeddingProgress(i + 1, total);
             }, Qt::QueuedConnection);
         }
-        QMetaObject::invokeMethod(this, [this, success, fail]() {
-            emit embeddingFinished(success, fail);
+        QMetaObject::invokeMethod(this, [this, success, fail, generation]() {
+            if (generation == m_batchSignalGeneration)
+                emit embeddingFinished(success, fail);
         }, Qt::QueuedConnection);
     });
     m_batchFuture = future;

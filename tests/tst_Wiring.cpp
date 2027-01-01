@@ -37,6 +37,7 @@
 #include "../src/embeddings/EmbeddingController.h"
 #include "../src/embeddings/IEmbeddingService.h"
 #include "../src/database/Database.h"
+#include "../src/database/IndexReset.h"
 #include "../src/database/Schema.h"
 #include "../src/database/FileRepository.h"
 
@@ -516,6 +517,33 @@ private slots:
     // --------------------------------------------------------
     // 6. DB RESET: late OCR results must not write
     // --------------------------------------------------------
+    void indexResetDrainsNativeAndDropsLateCompletions() {
+        const qint64 old = seedFile("reset-old.pdf", "pdf", IS::kMetadataOnly, OS::kNotNeeded);
+        auto worker = QSharedPointer<FakeWorker>::create();
+        worker->sleepMs = 150;
+        ExtractionController ex;
+        ex.setDatabase(db_.get());
+        ex.setWorkerFn([worker](const QString& path, const QString& ext) { return (*worker)(path, ext); });
+        ex.setTickIntervalMs(20);
+        ex.startSession(todosFor({old}), {});
+        QTRY_VERIFY(!worker->snapshot().isEmpty());
+        QVERIFY(ex.extractionPool()->waitForDone(2500));
+        ex.setDbResetting(true);
+        std::string error;
+        QVERIFY2(DocuSearch::clearSearchIndex(db_->raw(), error), error.c_str());
+        ex.invalidateForIndexReset();
+        QVERIFY(!ex.isRunning());
+        ex.setDbResetting(false);
+        QTest::qWait(100);
+        QCOMPARE(documentTextRows(old), 0);
+        const qint64 next = seedFile("reset-new.pdf", "pdf", IS::kMetadataOnly, OS::kNotNeeded);
+        QVERIFY(next > old);
+        QSignalSpy completed(&ex, &ExtractionController::sessionFinished);
+        ex.startSession(todosFor({next}), {});
+        QVERIFY(waitForSpy(completed, 1));
+        QVERIFY(documentTextEquals(next, "text of reset-new.pdf"));
+    }
+
     void dbResetDropsLateOcrResults() {
         const qint64 f1 = seedFile("d1.png", "png", kNeedsOcr, OS::kPending);
 

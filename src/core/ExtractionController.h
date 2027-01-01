@@ -159,6 +159,8 @@ public:
     // Silent teardown (database reset / destruction): bump the
     // generation so late continuations write nothing. No UI signals.
     void invalidateSession();
+    // Index reset: invalidate old callbacks and release the running flag.
+    void invalidateForIndexReset();
     // Destructor-grade shutdown: invalidate + drain the pool.
     void shutdownForTeardown();
 

@@ -42,6 +42,9 @@ public:
 
     bool   isReady() const override { return m_initialized; }   // IEmbeddingService
     QString getStatus() const { return m_statusMessage; }
+    // Reset after the embedding pool drains: suppress old queued UI progress
+    // and completion before the next library can start a fresh batch.
+    void invalidateQueuedBatchSignals() { ++m_batchSignalGeneration; }
 
     // Search for documents semantically similar to the query.
     // Returns up to topK results with similarity >= threshold.
@@ -156,6 +159,7 @@ private:
     // document, so the wait is bounded by ONE inference) and joins
     // m_batchFuture before members are torn down.
     QFuture<void>     m_batchFuture;
+    quint64           m_batchSignalGeneration = 0; // UI thread only
     std::atomic<bool> m_stopRequested{false};
 
     // v1.7.20: dedicated worker pool (owned by MainWindow; may be null =

@@ -264,6 +264,7 @@ void EmbeddingController::ensureBackfill()
 
 void EmbeddingController::noteEmbeddingProgress(int current, int total)
 {
+    if (!m_backfillRunning) return; // old queued progress after reset
     // Chip stays live during backfill so the user can SEE the AI working.
     emit chipChanged(QString("%1/%2").arg(current).arg(total), true);
     emit statusMessage(
@@ -272,6 +273,7 @@ void EmbeddingController::noteEmbeddingProgress(int current, int total)
 
 void EmbeddingController::noteEmbeddingFinished(int success, int fail)
 {
+    if (!m_backfillRunning) return; // old queued completion after reset
     m_backfillRunning = false;
     emit backfillBatchFinished(success, fail);
     // Deadlock guard: a batch where EVERY file failed would be re-selected

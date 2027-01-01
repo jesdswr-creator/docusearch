@@ -23,6 +23,7 @@
 #include "../core/StringUtils.h"
 #include "../core/TextQuality.h"
 #include "../database/Database.h"
+#include "../database/IndexReset.h"
 #include "../database/Schema.h"
 #include "../database/FileRepository.h"
 #include "../backup/BackupManager.h"
@@ -457,7 +458,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
     degradation_->setHealthyTickMs(200 + tierCfg.indexingPauseMs);
     connect(degradation_.get(), &GracefulDegradation::degradationLevelChanged,
             this, [this](DegradationLevel lvl) {
-        if (lvl != DegradationLevel::Emergency && embeddingController_)
+        if (!dbResetting_ && lvl != DegradationLevel::Emergency && embeddingController_)
             embeddingController_->ensureBackfill();
         refreshAiStatus();
         statusBar()->showMessage(
@@ -1859,6 +1860,7 @@ void MainWindow::refreshSavedSearches() {
 // share ONE definition with the window.)
 
 void MainWindow::onSearch(const QString& query) {
+    if (dbResetting_) return;
     if (!repo_ || !db_ || !search_) return;
     if (query.isEmpty()) {
         resultsPane_->clear();
@@ -2563,6 +2565,7 @@ void MainWindow::refreshMemoryStatus() {
 // BackupManager touches no database handle, keeping the main
 // connection UI-thread-only per the audit's threading rules.
 void MainWindow::maybeRunAutomaticBackup() {
+    if (dbResetting_) return;
     if (!autoBackupEnabled_ || autoBackupInFlight_) return;
     if (!db_ || !db_->isOpen()) return;
     if ((scanPipeline_ && scanPipeline_->isAutoScanRunning())
@@ -2884,6 +2887,7 @@ void MainWindow::refreshPreviewForSelectedFile() {
 // approach (which had Poppler/minizip thread-safety crashes).
 // ============================================================
 void MainWindow::onExtract() {
+    if (dbResetting_) return;
     // v1.7.21: the session state machine (todo gathering, session cap,
     // 200 ms driver tick, pool hand-off, watcher continuation, cancel,
     // OCR accounting) lives in ExtractionController — headless and
@@ -2894,6 +2898,7 @@ void MainWindow::onExtract() {
 }
 
 void MainWindow::autoScanIndexedFolders() {
+    if (dbResetting_) return;
     if (!scanPipeline_ || !repo_ || !db_) return;
 
     // v1.7.3: the old guard DROPPED the hourly tick silently whenever an
@@ -2987,6 +2992,7 @@ DocuSearch::ScanParams MainWindow::currentScanParams() const {
 // v1.7.4: AUTO extraction wake (never cancels, yields to scans)
 // ============================================================
 void MainWindow::requestAutoExtract() {
+    if (dbResetting_) return;
     if (!repo_ || !db_) return;
     // A run already in flight — the Extract button is its "Stop Extracting"
     // control. Auto-wakes must NEVER touch the cancel flag (the old inline
@@ -3042,6 +3048,7 @@ bool MainWindow::ocrWorkOutstanding() const {
 //     hourly scan, which backfills too.
 // ============================================================
 void MainWindow::runStartupIntegrityPass() {
+    if (dbResetting_) return;
     if (!scanPipeline_ || !db_) return;
     // v1.7.24: the whole pass (fake-done requeue, failed-row retry,
     // one-time junk-text audit, hash backfill) runs on the controller's
@@ -3132,6 +3139,7 @@ int MainWindow::purgeStaleRows(const QStringList& paths, const QString& context)
 // would come back.
 // ============================================================
 void MainWindow::purgeNonIndexableRows() {
+    if (dbResetting_) return;
     if (!scanPipeline_ || !db_) return;
     // v1.7.24: async on the controller's worker (was a UI-thread batch
     // loop pumping processEvents between 500-row commits). Batched
@@ -3150,117 +3158,85 @@ void MainWindow::onPurgeNonIndexableFinished(int purged) {
 }
 
 // ============================================================
-// v1.7.10: REMOVE DATABASE (Settings → Backup & Restore tab).
-// The user asked for a clean-slate option: wipe the index database and
-// start over. Flow — cancel in-flight extraction/OCR, close the DB,
-// delete docusearch.db (+ WAL/SHM sidecars), reopen a fresh file,
-// re-create the schema, and kick the auto-scan so the configured
-// folders re-index immediately. dbResetting_ makes any late OCR result
-// or extraction-timer tick a no-op instead of writing into the new
-// (empty) database.
-// ============================================================
-void MainWindow::removeAndRebuildDatabase() {
-    if (!db_) return;
+// Reset the index, not the live SQLite files. User documents stay untouched.
+// Never delete database sidecars.
+// No nested event loop while acquiring ownership or clearing tables.
+bool MainWindow::removeAndRebuildDatabase() {
+    const auto fail = [this](const QString& reason) {
+        DS_WARN("Database", "Index reset failed: " + reason);
+        statusBar()->showMessage("Index reset did not complete.", 8000);
+        QMessageBox::warning(this, "Remove Database", reason);
+        return false;
+    };
+    if (!db_ || !db_->raw() || dbResetting_)
+        return fail("The database is not available for reset.");
 
-    // 1) Stop everything that could touch the database.
-    //    v1.7.21: the pipelines live in the controllers — invalidate
-    //    their sessions and raise the db-reset flag their late results
-    //    check, then clear the OCR queue here.
-    if (extractionController_) {
-        extractionController_->setDbResetting(true);
-        extractionController_->invalidateSession();
-    }
-    if (embeddingController_) embeddingController_->stopAll();
-    if (ocrPool_) ocrPool_->clearQueue();
-    if (searchBar_) searchBar_->setExtracting(false);
-    if (extractionProgressBar_) extractionProgressBar_->setVisible(false);
-    dbResetting_ = true;   // late watcher-driven writes become no-ops
+    // These operations own independent writer handles or an explicit
+    // manual OCR result. Fail closed rather than racing a slow disk walk,
+    // backup, or a manual request. The dialog stays open for a retry.
+    if ((scanPipeline_ && scanPipeline_->hasOutstandingJobs()) ||
+        (duplicateScan_ && duplicateScan_->isRunning()) ||
+        autoBackupInFlight_ || ocrThisFileInFlight_.load())
+        return fail("A folder scan, duplicate scan, backup or manual OCR is still running. "
+                    "Wait for that operation to finish, then retry. The index was not changed.");
 
-    // 1.5) v1.7.24: the scan pipeline holds its OWN sqlite connection
-    // to this file — on Windows an open connection blocks the delete
-    // below (sharing violation) and the reset would degrade into the
-    // "could not be deleted" warning path. Stop the hourly tick (a
-    // queued tick must not start a fresh job while we drain), then
-    // wait BOUNDED for any running scan job. The pumps keep the
-    // window responsive and deliver the controllers' finished
-    // signals; a job that refuses to end inside 10 s falls through to
-    // the honest warning path instead of hanging the reset forever.
-    if (autoScanTimer_) autoScanTimer_->stop();
-    if (scanPipeline_ && scanPipeline_->isBusy()) {
-        QElapsedTimer drain; drain.start();
-        while (scanPipeline_->isBusy() && drain.elapsed() < 10000) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-        }
-        if (scanPipeline_->isBusy())
-            DS_WARN("Database", "Scan job still running after 10 s — "
-                                "the reset may report a locked file.");
-    }
+    // UI-thread continuations cannot run while this method owns the
+    // thread. Wait briefly for the dedicated inference/extraction pools
+    // to finish their current work. Do not pump arbitrary UI events.
+    if (embeddingController_ && !embeddingController_->embeddingPool()->waitForDone(2500))
+        return fail("AI is finishing a batch. Try reset again shortly. The index was not changed.");
+    if (extractionController_ && !extractionController_->extractionPool()->waitForDone(2500))
+        return fail("Text extraction is finishing a file. Try reset again shortly. The index was not changed.");
 
-    // 2) Close and delete.
-    const QString dbPath = Config::instance().dbPath();
-    db_->close();
-    bool removed = true;
-    QStringList failedRemovals;
-    for (const QString& f : { dbPath, dbPath + QStringLiteral("-wal"),
-                              dbPath + QStringLiteral("-shm") }) {
-        QFileInfo info(f);
-        if (!info.exists()) continue;
-        if (QFile::remove(f)) {
-            DS_INFO("Database", "Removed " + f);
-        } else {
-            removed = false;
-            failedRemovals << f;
-            DS_WARN("Database", "Could not remove " + f);
-        }
-    }
-
-    // 3) Reopen + schema.
-    QString err;
-    if (!db_->open(dbPath, &err)) {
-        dbResetting_ = false;
+    dbResetting_ = true;
+    if (extractionController_) extractionController_->setDbResetting(true);
+    std::string error;
+    const bool ok = clearSearchIndex(db_->raw(), error);
+    if (!ok) {
+        // No session/queue was invalidated before the transaction.
+        // A competing writer or failed SQL statement rolls back the reset.
         if (extractionController_) extractionController_->setDbResetting(false);
-        DS_ERROR("Database", "Reopen after remove failed: " + err);
-        QMessageBox::critical(this, "Remove Database",
-            QStringLiteral("The database was removed but reopening "
-                           "failed:\n\n%1\n\nRestart DocuSearch — a fresh "
-                           "database will be created.").arg(err));
-        return;
+        dbResetting_ = false;
+        return fail("Could not reset the index: " + QString::fromStdString(error) +
+                    "\nNo success was recorded. Check database access and retry.");
     }
-    Schema::initialize(*db_);
 
-    dbResetting_ = false;
-    // v1.7.21: re-point the controllers at the fresh database before
-    // anything can write again.
-    if (extractionController_) {
-        extractionController_->setDatabase(db_.get());
-        extractionController_->setDbResetting(false);
+    // Commit succeeded and every indexed table was verified empty.
+    // Reject old async delivery; OCR never writes on its worker thread
+    // and clearQueue invalidates even results already queued for delivery.
+    if (extractionController_) extractionController_->invalidateForIndexReset();
+    if (ocrPool_) ocrPool_->clearQueue();
+    if (embeddingController_) embeddingController_->stopAll();
+    if (bgeService_) bgeService_->invalidateQueuedBatchSignals();
+    ++searchGen_;
+    if (activeSemanticCancel_) activeSemanticCancel_->store(true);
+    if (searchBar_) {
+        searchBar_->setExtracting(false);
+        searchBar_->setText(QString());
     }
-    if (embeddingController_) embeddingController_->setDatabase(db_.get());
-
-    // 4) Refresh every cache that mirrors index content.
+    if (extractionProgressBar_) extractionProgressBar_->setVisible(false);
+    dupResults_.clear();
+    dupKeys_.clear();
+    if (resultsPane_) resultsPane_->clear();
+    onFileSelected(0, QString());
+    aiBackgroundDetail_.clear();
+    refreshAiStatus();
     updateIndexStats();
     refreshSavedSearches();
-    refreshPreviewForSelectedFile();
+    DS_INFO("Database", "Index reset committed; all nine indexed tables verified empty.");
 
-    if (!removed) {
-        QMessageBox::warning(this, "Remove Database",
-            QStringLiteral("The database was reset, but these files could "
-                           "not be deleted (still in use by another "
-                           "program?):\n\n%1")
-                .arg(failedRemovals.join(QStringLiteral("\n"))));
-    }
-
-    statusBar()->showMessage(
-        "Database removed. Index is empty — the configured folders are "
-        "being re-scanned now.", 10000);
-    DS_INFO("Database", "Database removed and recreated (reset).");
-
-    // 5) Rebuild: rescan the configured folders, then wake extraction so
-    // the fresh index fills up again on its own.
-    if (autoScanEnabled_ && autoScanTimer_) autoScanTimer_->start();
-    autoScanIndexedFolders();
-    autoExtractRetryLeft_ = 20;
-    QTimer::singleShot(4000, this, [this]() { requestAutoExtract(); });
+    // Resume in the next event turn, after queued completion signals from
+    // the drained pools. Existing IDs are never recycled: old callbacks
+    // cannot attach their data to new rows even after the next scan.
+    QTimer::singleShot(0, this, [this]() {
+        if (extractionController_) extractionController_->setDbResetting(false);
+        dbResetting_ = false;
+        statusBar()->showMessage("Index reset complete. Configured folders will be rescanned.", 10000);
+        autoScanIndexedFolders();
+        autoExtractRetryLeft_ = 20;
+        QTimer::singleShot(4000, this, [this]() { requestAutoExtract(); });
+    });
+    return true;
 }
 
 // ============================================================
@@ -3764,6 +3740,7 @@ void MainWindow::onIndexingFinished() {
 // File watcher
 // ============================================================
 void MainWindow::onFileAdded(const QString& path) {
+    if (dbResetting_) return;
     if (!repo_ || !db_) return;
     try {
         if (!extractAndIndexFile(path)) return;
@@ -3797,6 +3774,7 @@ bool MainWindow::extractAndIndexFile(const QString& path) {
 }
 
 void MainWindow::onFileModified(const QString& path) {
+    if (dbResetting_) return;
     if (!repo_ || !db_) return;
     try {
         // v1.7.5: the old code routed through indexer_->reindexFile(),
@@ -3823,6 +3801,7 @@ void MainWindow::onFileModified(const QString& path) {
 }
 
 void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
+    if (dbResetting_) return;
     if (!repo_ || !db_) return;
     try {
         // Task 2 Part A: Update path without re-extracting (content unchanged).
@@ -3872,6 +3851,7 @@ void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
 }
 
 void MainWindow::onFileDeleted(const QString& path) {
+    if (dbResetting_) return;
     if (!repo_ || !db_) return;
     try {
         // Task 2 Part A: Delete from ALL tables (Files, DocumentText, Tags,
@@ -3944,6 +3924,7 @@ void MainWindow::onNoteChanged(qint64 fileId, const QString& note) {
 // statement now.
 // ============================================================
 void MainWindow::onOcrThisFile(const QString& path) {
+    if (dbResetting_) return;
     if (!repo_ || !db_ || path.isEmpty()) return;
     if (!QFileInfo::exists(path)) {
         statusBar()->showMessage("File not found: " + path, 5000);
@@ -4053,10 +4034,8 @@ void MainWindow::onOpenSettings() {
             });
 
         QObject::connect(&dlg, &SettingsDialog::removeDatabaseRequested,
-            this, [this](){
-                // v1.7.10: Settings → "Remove Database (Reset)". The
-                // dialog already double-confirmed; do the wipe+rebuild.
-                removeAndRebuildDatabase();
+            this, [this, &dlg](){
+                if (removeAndRebuildDatabase()) dlg.accept();
             });
 
         QObject::connect(&dlg, &SettingsDialog::restoreRequested,

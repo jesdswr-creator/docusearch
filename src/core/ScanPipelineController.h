@@ -134,6 +134,14 @@ public:
         return autoScanRunning_.load() || folderScanRunning_.load()
             || integrityRunning_.load() || purgeRunning_.load();
     }
+    // A superseded watchdog scan can remain alive even after the latest
+    // scan's completion cleared its running flag. Do not reset under it.
+    bool hasOutstandingJobs() const {
+        if (isBusy()) return true;
+        for (const auto* job : findChildren<QFutureWatcherBase*>())
+            if (job->isRunning()) return true;
+        return false;
+    }
 
     // ---- synchronous maintenance (CALLER'S thread, caller's Database) ----
 
