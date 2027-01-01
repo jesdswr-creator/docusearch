@@ -94,9 +94,7 @@ private slots:
     void onFileDeleted(const QString& path);
     
     // PHASE 1: Memory pressure handlers
-    void onMemoryPressureWarning();
-    void onMemoryPressureCritical();
-    void onMemoryPressureRecovered();
+    void refreshMemoryStatus();
 
     bool extractAndIndexFile(const QString& path);
     void onSavedSearchSelected(const QString& name);

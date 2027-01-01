@@ -75,6 +75,33 @@ private slots:
         QVERIFY(high.mmapSize > 0);
     }
 
+    void actualMemoryPressureThresholdsAndRecovery() {
+        using L = DegradationLevel;
+        constexpr qint64 M = 1024ll*1024;
+        auto level = [&](qint64 avail, qint64 total, L old = L::Healthy) { return classifyMemory(avail*M,total*M,old); };
+        QCOMPARE(level(1400,4096), L::Healthy);
+        QCOMPARE(level(900,4096), L::Warning);
+        QCOMPARE(level(400,4096), L::Critical);
+        QCOMPARE(level(200,4096), L::Emergency);
+        QCOMPARE(level(1100,4096,L::Warning), L::Warning);
+        QCOMPARE(level(1280,4096,L::Warning), L::Healthy);
+        QCOMPARE(level(2800,8192), L::Healthy);
+        QCOMPARE(level(1500,8192), L::Warning);
+        QCOMPARE(level(5734,16384), L::Healthy);
+        QCOMPARE(level(1800,16384), L::Warning);
+        QCOMPARE(level(900,16384), L::Critical);
+        QCOMPARE(level(400,16384), L::Emergency);
+        QCOMPARE(level(640,16384,L::Emergency), L::Critical);
+        QCOMPARE(level(-1,16384,L::Warning), L::Warning);
+        const auto emergency = backgroundPressurePolicy(L::Emergency,700);
+        QVERIFY(emergency.extractionPaused && emergency.ocrPaused && emergency.embeddingPaused);
+        const auto warning = backgroundPressurePolicy(L::Warning,700);
+        QVERIFY(!warning.extractionPaused && !warning.ocrPaused && !warning.embeddingPaused && warning.embeddingThrottled);
+        QCOMPARE(warning.extractionTickMs,700);
+        const auto healthy = backgroundPressurePolicy(L::Healthy,700);
+        QVERIFY(!healthy.embeddingThrottled);
+    }
+
     void throttleNeverDisablesSemanticSearch() {
         for (auto tier : { SystemTier::LowEnd, SystemTier::MidRange,
                            SystemTier::HighEnd }) {
@@ -89,7 +116,7 @@ private slots:
             QCOMPARE(pressure.maxParallelQueries, 1);
 
             const auto adaptive =
-                SemanticSearchThrottle::getAdaptiveConfig(tier, 8);
+                SemanticSearchThrottle::getAdaptiveConfig(tier, DegradationLevel::Emergency);
             QVERIFY(adaptive.enabled);
         }
         const auto low  = SemanticSearchThrottle::getConfigForTier(SystemTier::LowEnd);

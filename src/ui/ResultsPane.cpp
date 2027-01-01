@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "ResultsPane.h"
+#include <QSignalBlocker>
 #include "ResultItemDelegate.h"
 #include "IconUtils.h"
 #include "DropDownCombo.h"
@@ -157,13 +158,22 @@ ResultsPane::ResultsPane(QWidget* parent) : QWidget(parent) {
 }
 
 void ResultsPane::setResults(const QList<SearchHit>& hits) {
-    list_->clear();
-    setAction(QString());   // a new result set never inherits an action
-    current_ = hits;
-    for (int i = 0; i < hits.size(); ++i) {
-        populateItem(i, hits[i]);
+    const qint64 previousId = selectedFileId();
+    const QString previousPath = selectedPath();
+    int keep = -1;
+    {
+        const QSignalBlocker blocker(list_);
+        list_->clear();
+        setAction(QString());
+        current_ = hits;
+        for (int i = 0; i < hits.size(); ++i) {
+            populateItem(i, hits[i]);
+            if (previousId && hits[i].fileId == previousId && hits[i].path == previousPath) keep = i;
+        }
+        if (keep >= 0) list_->setCurrentRow(keep);
     }
     countLbl_->setText(QString("(%1)").arg(hits.size()));
+    if (keep < 0) emit fileSelected(0, QString());
 }
 
 void ResultsPane::appendResults(const QList<SearchHit>& hits) {
@@ -197,6 +207,7 @@ void ResultsPane::clear() {
     countLbl_->setText("(0)");
     setAiSummary(QString());
     setAction(QString());
+    emit fileSelected(0, QString());
 }
 
 void ResultsPane::setAction(const QString& label) {

@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "SystemHealthDashboard.h"
+#include "../core/StringUtils.h"
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -55,8 +56,10 @@ void SystemHealthDashboard::buildUI() {
         ++row;
     };
 
-    add(ramLabel_, QStringLiteral("Free RAM"));
-    add(cpuLabel_, QStringLiteral("CPU"));
+    add(ramLabel_, QStringLiteral("System RAM available"));
+    add(cpuLabel_, QStringLiteral("System CPU"));
+    add(appRamLabel_, QStringLiteral("Docu-Search RAM"));
+    appRamLabel_->setToolTip("Main app resident working set; excludes separate OCR helper processes.");
     add(indexSpeedLabel_, QStringLiteral("Extraction"));
     add(searchLatencyLabel_, QStringLiteral("Last search"));
     add(semanticCacheLabel_, QStringLiteral("AI coverage"));
@@ -67,7 +70,8 @@ void SystemHealthDashboard::buildUI() {
 }
 
 void SystemHealthDashboard::updateMetrics(const HealthMetrics& m) {
-    ramLabel_->setText(QStringLiteral("%1% free").arg(m.ramFreePercent));
+    ramLabel_->setText(m.ramValid ? QStringLiteral("%1 of %2 (%3%)").arg(Utils::formatFileSize(m.ramAvailableBytes), Utils::formatFileSize(m.ramTotalBytes)).arg(m.ramFreePercent) : QStringLiteral("Unavailable"));
+    appRamLabel_->setText(m.appResidentBytes >= 0 ? Utils::formatFileSize(m.appResidentBytes) : QStringLiteral("Unavailable"));
     cpuLabel_->setText(QStringLiteral("%1%").arg(m.cpuUsagePercent));
     indexSpeedLabel_->setText(QStringLiteral("%1 files/min").arg(m.indexingSpeedFilesPerMin));
     searchLatencyLabel_->setText(QStringLiteral("%1 ms").arg(m.searchLatencyMs));

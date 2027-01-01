@@ -27,7 +27,8 @@
 // Output protocol
 //   For each input image, prints:
 //     ===FILE===<path>
-//     <recognized text — may be empty>
+//     ===STATUS===OK or ERROR, then ===BYTES===<UTF-8 byte count>
+//     <exact recognized UTF-8 bytes — may be empty>
 //     ===END===
 //   Exit codes: 0 = at least one image succeeded, 1 = setup error or all failed
 //
@@ -46,6 +47,9 @@
 
 #include <windows.h>
 #include <eh.h>
+#include <io.h>
+#include <fcntl.h>
+#include <cstdio>
 
 #include <iostream>
 #include <string>
@@ -69,15 +73,6 @@ using namespace Windows::Storage;
 using namespace Windows::Storage::Streams;
 
 // ── UTF-8 ↔ wide string conversion (WinRT uses HSTRINGs / wstring_view) ──
-static std::wstring Utf8ToWide(const std::string& s) {
-    if (s.empty()) return L"";
-    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(len, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], len);
-    if (len > 0) w.resize(len - 1);
-    return w;
-}
-
 static std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return "";
     int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -126,11 +121,10 @@ static OcrEngine CreateEngine() {
 }
 
 // ── Run OCR on a single file ────────────────────────────────
-// Returns the recognized text. On failure, returns a string starting
-// with "[" — the main app treats any line starting with '[' as a
-// failure marker.
-static std::string OcrFile(const OcrEngine& engine, const std::string& path) {
-    std::wstring wpath = Utf8ToWide(path);
+// Text and processing status are independent: recognized text may begin
+// with a bracket or even look like a diagnostic.
+struct OcrReply { bool ok; std::string text; };
+static OcrReply OcrFile(const OcrEngine& engine, std::wstring wpath) {
 
     // Defense in depth: StorageFile::GetFileFromPathAsync rejects forward
     // slashes with the misleading "The path contains one or more invalid
@@ -148,10 +142,10 @@ static std::string OcrFile(const OcrEngine& engine, const std::string& path) {
         size.LowPart  = fad.nFileSizeLow;
         size.HighPart = fad.nFileSizeHigh;
         if (size.QuadPart > 20LL * 1024 * 1024) {
-            return "[SKIPPED: file too large (>20MB)]";
+            return {false, "file too large (>20MB)"};
         }
     } else {
-        return "[ERROR: file not found or inaccessible]";
+        return {false, "file not found or inaccessible"};
     }
 
     try {
@@ -171,7 +165,7 @@ static std::string OcrFile(const OcrEngine& engine, const std::string& path) {
             BitmapAlphaMode::Premultiplied).get();
 
         if (bitmap == nullptr) {
-            return "[ERROR: failed to decode image]";
+            return {false, "failed to decode image"};
         }
 
         // Run OCR. RecognizeAsync returns an IAsyncOperation<OcrResult>;
@@ -188,23 +182,24 @@ static std::string OcrFile(const OcrEngine& engine, const std::string& path) {
         for (char c : text) {
             if (c != '\r') normalized.push_back(c);
         }
-        return normalized;
+        return {true, std::move(normalized)};
     } catch (const hresult_error& e) {
-        std::string msg = "[ERROR: " + winrt::to_string(e.message()) + "]";
-        return msg;
+        return {false, winrt::to_string(e.message())};
     } catch (const std::bad_alloc&) {
-        return "[ERROR: out of memory]";
+        return {false, "out of memory"};
     } catch (const std::exception& e) {
-        return std::string("[ERROR: ") + e.what() + "]";
+        return {false, e.what()};
     } catch (...) {
-        return "[ERROR: unknown]";
+        return {false, "unknown error"};
     }
 }
 
 // ── Main ────────────────────────────────────────────────────
-int main(int argc, char* argv[]) {
+int wmain(int argc, wchar_t* argv[]) {
+    // A binary stream makes UTF-8 byte lengths independent of CRLF translation.
+    _setmode(_fileno(stdout), _O_BINARY);
     if (argc < 2) {
-        std::cerr << "Usage: " << argv[0]
+        std::cerr << "Usage: " << WideToUtf8(argv[0])
                   << " <image_path> [<image_path> ...]" << std::endl;
         return 1;
     }
@@ -268,28 +263,26 @@ int main(int argc, char* argv[]) {
     // aborting the whole batch.
     bool anySuccess = false;
     for (int i = 1; i < argc; ++i) {
-        std::string path = argv[i];
-        std::string text;
-
+        const std::wstring path(argv[i]);
+        OcrReply reply{false, {}};
         try {
-            text = OcrFile(engine, path);
+            reply = OcrFile(engine, path);
         } catch (const std::bad_alloc&) {
-            text = "[ERROR: out of memory]";
-            Sleep(2000);  // back off before next file
+            reply = {false, "out of memory"};
+            Sleep(2000);
         } catch (const std::exception& e) {
-            text = std::string("[ERROR: ") + e.what() + "]";
+            reply = {false, e.what()};
         } catch (...) {
-            text = "[ERROR: unknown]";
+            reply = {false, "unknown error"};
         }
-
-        std::cout << "===FILE===" << path << std::endl;
-        std::cout << text << std::endl;
-        std::cout << "===END===" << std::endl;
-        std::cout.flush();
-
-        if (!text.empty() && text[0] != '[') {
-            anySuccess = true;
-        }
+        if (!reply.ok) std::cerr << "[OCR] ERROR: " << reply.text << std::endl;
+        const std::string payload = reply.ok ? reply.text : std::string{};
+        std::cout << "===FILE===" << WideToUtf8(path) << '\n'
+                  << "===STATUS===" << (reply.ok ? "OK" : "ERROR") << '\n'
+                  << "===BYTES===" << payload.size() << '\n';
+        std::cout.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        std::cout << "\n===END===\n" << std::flush;
+        anySuccess = anySuccess || reply.ok;
 
         // 100 ms gap between files — keeps memory pressure low on 4 GB systems.
         Sleep(100);

@@ -66,7 +66,7 @@ protected:
     }
 };
 void setMetaValue(QTextEdit* value, const QString& text) {
-    value->setPlainText(text);
+    if (value->toPlainText() != text) value->setPlainText(text);
     value->setToolTip(text);
 }
 // Preserve the original compact, inline icon / caption / value rows.
@@ -99,10 +99,10 @@ protected:
 private:
     void applyMetrics(bool compact) {
         compact_=compact;
-        const int margin=compact?10:16;
+        const int margin=compact?7:12;
         rowLayout_->setContentsMargins(margin,5,margin,5);
-        rowLayout_->setSpacing(compact?8:10);
-        label_->setFixedWidth(compact?76:92);
+        rowLayout_->setSpacing(compact?6:8);
+        label_->setFixedWidth(compact?64:86);
     }
     QHBoxLayout* rowLayout_=nullptr;
     QLabel* label_=nullptr;
@@ -134,7 +134,7 @@ MetadataPane::MetadataPane(QWidget* parent) : QWidget(parent) {
     // Removed the "i" info icon — the title is self-explanatory and the
     // "i" glyph was visually noisy next to the heading text. The tooltip
     // on the title label still surfaces the same info on hover.
-    titleLbl_->setToolTip("Details for the selected file, gathered from the filesystem and its indexed content.");
+    titleLbl_->setToolTip("Details for the selected file. Drag the side divider to widen the panel. Select values to copy the full text.");
 
     hLay->addStretch();
 
@@ -164,15 +164,26 @@ MetadataPane::MetadataPane(QWidget* parent) : QWidget(parent) {
     innerLay->addWidget(makeMetaRow(inner, "Size",          &size_));
     innerLay->addWidget(makeMetaRow(inner, "Created",       &created_));
     innerLay->addWidget(makeMetaRow(inner, "Modified",      &modified_));
-    innerLay->addWidget(makeMetaRow(inner, "Hash (SHA-256)", &hash_));
+    innerLay->addWidget(makeMetaRow(inner, "Hash", &hash_));
     innerLay->addWidget(makeMetaRow(inner, "Index",         &indexLbl_));
-    innerLay->addWidget(makeMetaRow(inner, "Format supports", &content_));
+    innerLay->addWidget(makeMetaRow(inner, "Format", &content_));
+    if (auto* caption=content_->parentWidget()->findChild<QLabel*>("metaLabel",Qt::FindDirectChildrenOnly))
+        caption->setToolTip("File format capabilities, not detected document contents.");
     innerLay->addStretch();
 
     scroll->setWidget(inner);
     outer->addWidget(scroll, 1);
 
     refreshIcons();
+}
+
+void MetadataPane::clearRecord() {
+    for (auto* value : {filename_, path_, type_, size_, created_, modified_, hash_, indexLbl_, content_})
+        setMetaValue(value, QStringLiteral("-"));
+    if (auto* caption=hash_->parentWidget()->findChild<QLabel*>("metaLabel",Qt::FindDirectChildrenOnly)) {
+        caption->setText("Hash");
+        caption->setToolTip("SHA-256 of the complete file when computed.");
+    }
 }
 
 void MetadataPane::setRecord(const FileRecord& r) {
@@ -187,7 +198,7 @@ void MetadataPane::setRecord(const FileRecord& r) {
     setMetaValue(hash_, r.hash.isEmpty() ? "-" : r.hash);
     const bool prefixHash = r.size > 64ll*1024*1024 && !r.hash.isEmpty();
     if (auto* caption=hash_->parentWidget()->findChild<QLabel*>("metaLabel",Qt::FindDirectChildrenOnly)) {
-        caption->setText(prefixHash?"SHA-256 (prefix)":"Hash (SHA-256)");
+        caption->setText(prefixHash?"Hash prefix":"Hash");
         caption->setToolTip(prefixHash?"SHA-256 candidate fingerprint (first 64 MiB); not full-file verification.":"SHA-256 of the complete file when computed.");
     }
 

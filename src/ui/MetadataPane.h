@@ -34,6 +34,7 @@ public:
     explicit MetadataPane(QWidget* parent = nullptr);
 
     void setRecord(const FileRecord& r);
+    void clearRecord();
     void refreshIcons();
 
 private:

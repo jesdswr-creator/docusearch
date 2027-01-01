@@ -11,6 +11,7 @@
 // ============================================================
 
 #include "SystemProfile.h"
+#include "../core/MemoryPressurePolicy.h"
 #include <QObject>
 #include <QString>
 #include <atomic>
@@ -32,7 +33,7 @@ public:
     static SemanticConfig getConfigUnderPressure(SystemTier tier);
 
     // Adaptive: choose config based on current memory
-    static SemanticConfig getAdaptiveConfig(SystemTier tier, int percentFreeRAM);
+    static SemanticConfig getAdaptiveConfig(SystemTier tier, DegradationLevel pressure);
 };
 
 } // namespace DocuSearch

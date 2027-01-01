@@ -92,17 +92,25 @@ bool BgeEmbeddingDb::open() {
         }
         return false;
     }
-    // Performance pragmas.
-    sqlite3_exec(m_db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
-    sqlite3_exec(m_db, "PRAGMA synchronous=NORMAL;", nullptr, nullptr, nullptr);
-    // A2 (audit 2026-09-09): this connection shares the database file
-    // with the main connection, which writes continuously during
-    // extraction (per-file accounting, backfill stale-DELETEs). WAL
-    // allows one writer at a time - without a busy timeout every
-    // collision failed immediately, and two busy batches in a row
-    // tripped the AI backfill deadlock guard ("AI indexing paused"
-    // with nothing actually wrong).
-    sqlite3_exec(m_db, "PRAGMA busy_timeout=5000;", nullptr, nullptr, nullptr);
+    // Respect the journal mode selected by Database::open. In particular,
+    // do not force WAL on an index stored on a network filesystem.
+    if (sqlite3_busy_timeout(m_db, 5000) != SQLITE_OK ||
+        sqlite3_exec(m_db, "PRAGMA foreign_keys=ON;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_close(m_db); m_db = nullptr; return false;
+    }
+    sqlite3_stmt* mode = nullptr;
+    bool wal = false, found = false;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA journal_mode;", -1, &mode, nullptr) == SQLITE_OK &&
+        sqlite3_step(mode) == SQLITE_ROW) {
+        const auto* value = sqlite3_column_text(mode, 0);
+        found = value != nullptr;
+        wal = found && QString::fromUtf8(reinterpret_cast<const char*>(value)).compare("wal", Qt::CaseInsensitive) == 0;
+    }
+    sqlite3_finalize(mode);
+    if (!found || sqlite3_exec(m_db, wal ? "PRAGMA synchronous=NORMAL;" : "PRAGMA synchronous=FULL;",
+                               nullptr, nullptr, nullptr) != SQLITE_OK) {
+        sqlite3_close(m_db); m_db = nullptr; return false;
+    }
     return true;
 }
 

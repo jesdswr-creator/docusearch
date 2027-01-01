@@ -248,7 +248,12 @@ TagsNotesPane::TagsNotesPane(QWidget* parent) : QWidget(parent) {
     connect(noteEdit_, &QTextEdit::textChanged, this, &TagsNotesPane::onNoteEdited);
 }
 
-void TagsNotesPane::setFileId(qint64 id) { fileId_ = id; }
+void TagsNotesPane::setFileId(qint64 id) {
+    fileId_ = id;
+    addTagBtn_->setEnabled(id != 0);
+    noteEdit_->setReadOnly(id == 0);
+    if (id == 0) { tagInput_->clear(); tagInput_->hide(); }
+}
 
 void TagsNotesPane::setTags(const QStringList& tags) {
     currentTags_ = tags;

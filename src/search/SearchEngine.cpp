@@ -36,6 +36,18 @@ QString likeEscape(const QString& s) {
     out.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     return out;
 }
+// Shared filter helpers keep filename, FTS, and fallback paths identical.
+void appendAdvancedFilters(QString& sql, const ParsedQuery& q, const QString& alias) {
+    if (!q.dateFilter.isEmpty()) sql += " AND " + alias + "modified_date >= ? AND " + alias + "modified_date < ? ";
+    if (q.minBytes >= 0) sql += " AND " + alias + "size >= ? ";
+    if (q.maxBytes >= 0) sql += " AND " + alias + "size <= ? ";
+    if (q.ocrOnly) sql += " AND " + alias + "ocr_status = 'done' ";
+}
+void bindAdvancedFilters(sqlite3_stmt* stmt, int& idx, const ParsedQuery& q) {
+    if (!q.dateFilter.isEmpty()) { sqlite3_bind_int64(stmt, idx++, q.dateStart); sqlite3_bind_int64(stmt, idx++, q.dateEnd); }
+    if (q.minBytes >= 0) sqlite3_bind_int64(stmt, idx++, q.minBytes);
+    if (q.maxBytes >= 0) sqlite3_bind_int64(stmt, idx++, q.maxBytes);
+}
 } // namespace
 
 SearchEngine::SearchEngine(Database& db, FileRepository& repo, QObject* parent)
@@ -43,7 +55,7 @@ SearchEngine::SearchEngine(Database& db, FileRepository& repo, QObject* parent)
 
 QStringList SearchEngine::splitSearchWords(const QString& raw) {
     // 1) Remove field: filters (e.g., type:pdf, folder:"My Docs").
-    static const QRegularExpression fieldRe("(\\w+):(\"[^\"]+\"|\\S+)");
+    static const QRegularExpression fieldRe("(?:^|(?<=\\s))(?:type|ext|folder|path|date|year|size|favorite|fav|ocr|is|tag):(\"[^\"]*\"|\\S*)", QRegularExpression::CaseInsensitiveOption);
     QString s = raw;
     s.remove(fieldRe);
     // 2) Replace '+' with space so A+B is treated the same as "A B".
@@ -115,6 +127,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
     if (!raw) return results;
 
     const ParsedQuery q = QueryParser::parse(rawQuery);
+    if (!q.valid) return results;
     const QStringList words = splitSearchWords(rawQuery);
 
     // ---------------------------------------------------------------
@@ -127,25 +140,46 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
         QString sql = "SELECT id, path, filename, extension, size, "
                       "modified_date, is_favorite "
                       "FROM Files WHERE 1=1 ";
-        for (int i = 0; i < words.size(); ++i) {
-            sql += " AND filename LIKE ? ESCAPE '\\' ";
+        QStringList nameBindings;
+        if (q.explicitBoolean) {
+            // FTS evaluates the indexed filename + body together, including
+            // exclusions. Only use filename fallback for not-yet indexed
+            // rows; otherwise a negative match in content could leak in.
+            sql += " AND id NOT IN (SELECT file_id FROM SearchIndex WHERE file_id IS NOT NULL) AND (";
+            for (QString token : q.booleanTokens) {
+                if (token == "AND" || token == "OR") sql += " " + token + " ";
+                else if (token == "NOT") sql += " AND NOT ";
+                else {
+                    if (token.endsWith('*')) token.chop(1);
+                    token = token.mid(1, token.size()-2);
+                    token.replace("\"\"", "\"");
+                    sql += "(filename LIKE ? ESCAPE '\\')";
+                    nameBindings.append("%" + likeEscape(token) + "%");
+                }
+            }
+            sql += ") ";
+        } else {
+            for (const auto& word : words) {
+                sql += " AND filename LIKE ? ESCAPE '\\' ";
+                nameBindings.append("%" + likeEscape(word) + "%");
+            }
         }
         if (!q.typeFilter.isEmpty())   sql += " AND extension = ? ";
         if (!q.folderFilter.isEmpty()) sql += " AND path LIKE ? ESCAPE '\\' ";
         if (q.favoritesOnly)          sql += " AND is_favorite = 1 ";
         if (q.needsOcrOnly)           sql += " AND indexing_status = 'needs_ocr' ";
         if (!q.tagFilter.isEmpty())   sql += " AND id IN (SELECT file_id FROM Tags WHERE tag = ?) ";
+        appendAdvancedFilters(sql, q, "");
         sql += " ORDER BY modified_date DESC LIMIT " + QString::number(limit) + ";";
 
         sqlite3_stmt* s = nullptr;
         if (sqlite3_prepare_v2(raw, sql.toUtf8().constData(), -1, &s, nullptr) == SQLITE_OK) {
             int idx = 1;
-            for (const auto& w : words) {
-                bindText(s, idx++, "%" + likeEscape(w) + "%");
-            }
+            for (const auto& value : nameBindings) bindText(s, idx++, value);
             if (!q.typeFilter.isEmpty())   bindText(s, idx++, q.typeFilter);
             if (!q.folderFilter.isEmpty()) bindText(s, idx++, "%" + likeEscape(q.folderFilter) + "%");
             if (!q.tagFilter.isEmpty())    bindText(s, idx++, q.tagFilter);
+            bindAdvancedFilters(s, idx, q);
             while (sqlite3_step(s) == SQLITE_ROW) {
                 SearchHit h;
                 h.fileId       = sqlite3_column_int64(s, 0);
@@ -186,6 +220,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
         if (q.favoritesOnly)          sql += " AND f.is_favorite = 1 ";
         if (q.needsOcrOnly)           sql += " AND f.indexing_status = 'needs_ocr' ";
         if (!q.tagFilter.isEmpty())   sql += " AND f.id IN (SELECT file_id FROM Tags WHERE tag = ?) ";
+        appendAdvancedFilters(sql, q, "f.");
         sql += " ORDER BY score ASC LIMIT " + QString::number(limit) + ";";
 
         sqlite3_stmt* s = nullptr;
@@ -196,6 +231,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
             if (!q.typeFilter.isEmpty())   bindText(s, idx++, q.typeFilter);
             if (!q.folderFilter.isEmpty()) bindText(s, idx++, "%" + likeEscape(q.folderFilter) + "%");
             if (!q.tagFilter.isEmpty())    bindText(s, idx++, q.tagFilter);
+            bindAdvancedFilters(s, idx, q);
 
             while (sqlite3_step(s) == SQLITE_ROW) {
                 SearchHit h;
@@ -273,7 +309,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
     //   - OR fewer than 3 results (too few, might be wrong type)
     // AND the query contains document-type words (letter, note, report, etc.)
     // that may not appear in the body text.
-    if (results.size() < 3 && !words.isEmpty()) {
+    if (!q.explicitBoolean && results.size() < 3 && !words.isEmpty()) {
         // Document-type words that describe WHAT the file is, not its content.
         static const QSet<QString> docTypeWords = {
             "letter", "report", "note", "memo", "memorandum", "application",
@@ -316,6 +352,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
                 if (q.favoritesOnly)          sql += " AND is_favorite = 1 ";
                 if (q.needsOcrOnly)           sql += " AND indexing_status = 'needs_ocr' ";
                 if (!q.tagFilter.isEmpty())   sql += " AND id IN (SELECT file_id FROM Tags WHERE tag = ?) ";
+                appendAdvancedFilters(sql, q, "");
                 sql += " ORDER BY modified_date DESC LIMIT " + QString::number(limit) + ";";
 
                 sqlite3_stmt* s = nullptr;
@@ -327,6 +364,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
                     if (!q.typeFilter.isEmpty())   bindText(s, idx++, q.typeFilter);
                     if (!q.folderFilter.isEmpty()) bindText(s, idx++, "%" + likeEscape(q.folderFilter) + "%");
                     if (!q.tagFilter.isEmpty())    bindText(s, idx++, q.tagFilter);
+                    bindAdvancedFilters(s, idx, q);
                     while (sqlite3_step(s) == SQLITE_ROW) {
                         SearchHit h;
                         h.fileId       = sqlite3_column_int64(s, 0);
@@ -357,6 +395,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
                     if (q.favoritesOnly)          sql += " AND f.is_favorite = 1 ";
                     if (q.needsOcrOnly)           sql += " AND f.indexing_status = 'needs_ocr' ";
                     if (!q.tagFilter.isEmpty())   sql += " AND f.id IN (SELECT file_id FROM Tags WHERE tag = ?) ";
+                    appendAdvancedFilters(sql, q, "f.");
                     sql += " ORDER BY score ASC LIMIT " + QString::number(limit) + ";";
 
                     sqlite3_stmt* s = nullptr;
@@ -367,6 +406,7 @@ QList<SearchHit> SearchEngine::search(const QString& rawQuery, int limit) {
                         if (!q.typeFilter.isEmpty())   bindText(s, idx++, q.typeFilter);
                         if (!q.folderFilter.isEmpty()) bindText(s, idx++, "%" + likeEscape(q.folderFilter) + "%");
                         if (!q.tagFilter.isEmpty())    bindText(s, idx++, q.tagFilter);
+                        bindAdvancedFilters(s, idx, q);
 
                         while (sqlite3_step(s) == SQLITE_ROW) {
                             SearchHit h;

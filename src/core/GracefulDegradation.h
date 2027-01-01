@@ -13,6 +13,7 @@
 // ============================================================
 
 #include <QObject>
+#include "MemoryPressurePolicy.h"
 #include <QTimer>
 #include <atomic>
 
@@ -22,12 +23,6 @@ class OcrWorkerPool;
 class ExtractionController;
 class EmbeddingController;
 
-enum class DegradationLevel {
-    Healthy,    // > 50% free RAM
-    Warning,    // 25–50% free RAM
-    Critical,   // 10–25% free RAM
-    Emergency   // < 10% free RAM
-};
 
 class GracefulDegradation : public QObject {
     Q_OBJECT
@@ -71,7 +66,7 @@ private slots:
 private:
     void applyDegradation(DegradationLevel level);
 
-    QTimer* checkTimer_ = nullptr;
+    QMetaObject::Connection sampleConnection_;
     DegradationLevel currentLevel_ = DegradationLevel::Healthy;
     int healthyTickMs_ = 200;
 

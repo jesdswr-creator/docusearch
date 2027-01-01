@@ -32,6 +32,20 @@
 namespace DocuSearch {
 
 namespace {
+// Every raw worker connection must enable foreign key enforcement before
+// performing writes; SQLite does not inherit it from the UI connection.
+bool setupWorkerConnection(sqlite3* db) {
+    if (sqlite3_busy_timeout(db, 5000) != SQLITE_OK ||
+        sqlite3_exec(db, "PRAGMA foreign_keys=ON;", nullptr, nullptr, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_stmt* stmt = nullptr;
+    bool enabled = false;
+    if (sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &stmt, nullptr) == SQLITE_OK)
+        enabled = sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) == 1;
+    sqlite3_finalize(stmt);
+    return enabled;
+}
+
 // Unseen is not synonymous with deleted: enumeration can omit inaccessible,
 // hidden or transiently unavailable files. Only explicit policy exclusions or
 // proven absent paths beneath a readable ancestor are eligible for pruning.
@@ -285,13 +299,14 @@ bool ScanPipelineController::startAutoScan(const ScanParams& params) {
         if (sqlite3_open_v2(dbPath.toUtf8().constData(), &workerDb,
                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
                             nullptr) != SQLITE_OK) {
+            if (workerDb) sqlite3_close(workerDb);
             return;
         }
-        // v1.7.11: the main connection sets busy_timeout (Database::open);
-        // this raw worker connection must too, or a concurrent UI-thread
-        // write hands it SQLITE_BUSY and silently skips its work.
-        sqlite3_exec(workerDb, "PRAGMA busy_timeout = 5000;",
-                     nullptr, nullptr, nullptr);
+        if (!setupWorkerConnection(workerDb)) {
+            DS_ERROR("Scan", "Could not enable worker foreign keys");
+            sqlite3_close(workerDb);
+            return;
+        }
 
         for (const auto& folder : folderList) {
             try {
@@ -459,10 +474,14 @@ void ScanPipelineController::startFolderScan(const QString& folder,
         if (sqlite3_open_v2(dbPath.toUtf8().constData(), &workerDb,
                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
                             nullptr) != SQLITE_OK) {
+            if (workerDb) sqlite3_close(workerDb);
             return;
         }
-        sqlite3_exec(workerDb, "PRAGMA busy_timeout = 5000;",
-                     nullptr, nullptr, nullptr);
+        if (!setupWorkerConnection(workerDb)) {
+            DS_ERROR("Scan", "Could not enable worker foreign keys");
+            sqlite3_close(workerDb);
+            return;
+        }
 
         // ONLY index file types the user cares about — documents and
         // common images. v1.7.7: this scan consults the SAME central
@@ -527,10 +546,14 @@ void ScanPipelineController::startIntegrityPass(const ScanParams& params,
         if (sqlite3_open_v2(dbPath.toUtf8().constData(), &workerDb,
                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
                             nullptr) != SQLITE_OK) {
+            if (workerDb) sqlite3_close(workerDb);
             return;
         }
-        sqlite3_exec(workerDb, "PRAGMA busy_timeout = 5000;",
-                     nullptr, nullptr, nullptr);
+        if (!setupWorkerConnection(workerDb)) {
+            DS_ERROR("Scan", "Could not enable worker foreign keys");
+            sqlite3_close(workerDb);
+            return;
+        }
 
         // v1.7.9: requeue fake-done rows — scans older than v1.7.3
         // stamped content_done without extracting anything.
@@ -751,10 +774,14 @@ void ScanPipelineController::startPurgeNonIndexable(const QString& dbPath) {
         if (sqlite3_open_v2(dbPath.toUtf8().constData(), &workerDb,
                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
                             nullptr) != SQLITE_OK) {
+            if (workerDb) sqlite3_close(workerDb);
             return;
         }
-        sqlite3_exec(workerDb, "PRAGMA busy_timeout = 5000;",
-                     nullptr, nullptr, nullptr);
+        if (!setupWorkerConnection(workerDb)) {
+            DS_ERROR("Scan", "Could not enable worker foreign keys");
+            sqlite3_close(workerDb);
+            return;
+        }
 
         QString list;
         for (const QString& ext : Constants::kIndexableExtensions) {

@@ -28,6 +28,7 @@
 #include <QTemporaryFile>
 #include <QCoreApplication>
 #include <QString>
+#include "../src/ocr/OcrHelperProtocol.h"
 
 class TestOcrHelper : public QObject {
     Q_OBJECT
@@ -51,6 +52,19 @@ private:
     }
 
 private slots:
+    void testStructuredOutputPreservesBracketAndMarkerText() {
+        const QByteArray text = "[NOT AN ERROR]\n===END===\nUnicode: " + QString::fromUtf8("മലയാളം").toUtf8();
+        const QByteArray prefix = "===FILE===C:/file.png\n===STATUS===OK\n===BYTES===";
+        const auto frame = prefix + QByteArray::number(text.size()) + "\n" + text + "\n===END===\n";
+        const auto parsed = DocuSearch::parseSingleOcrReply(frame);
+        QVERIFY(parsed.has_value());
+        QCOMPARE(*parsed, QString::fromUtf8(text));
+        QVERIFY(!DocuSearch::parseSingleOcrReply(frame.chopped(1)));
+        QVERIFY(!DocuSearch::parseSingleOcrReply("===FILE===C:/file.png\n===STATUS===ERROR\n===BYTES===0\n\n===END===\n"));
+        const auto empty = DocuSearch::parseSingleOcrReply(prefix + "0\n\n===END===\n");
+        QVERIFY(empty.has_value());
+        QVERIFY(empty->isEmpty());
+    }
     // ── 1. Helper exe should exist after build ──────────────
     void testHelperExeExists() {
         const QString p = helperExePath();

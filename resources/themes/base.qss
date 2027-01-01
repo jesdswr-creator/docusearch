@@ -201,7 +201,7 @@ QListWidget#resultsList::item:selected {
 /* ── Top menu — momentary ACTION buttons (no tab selection state) ── */
 QListWidget#topMenuList { background: transparent; border: none; outline: none; }
 QListWidget#topMenuList::item {
-    padding: 6px 14px; border-radius: 8px; margin: 2px 1px;
+    padding: 4px 8px; border-radius: 8px; margin: 2px 1px;
     font-size: 12px; font-weight: 600; color: @muted@;
 }
 QListWidget#topMenuList::item:selected { background: transparent; color: @text@; }

@@ -22,7 +22,11 @@ class QLabel;
 namespace DocuSearch {
 
 struct HealthMetrics {
-    int ramFreePercent = 100;
+    bool ramValid = false;
+    int ramFreePercent = 0;
+    qint64 ramAvailableBytes = 0;
+    qint64 ramTotalBytes = 0;
+    qint64 appResidentBytes = -1;
     int cpuUsagePercent = 0;
     int indexingSpeedFilesPerMin = 0;
     int searchLatencyMs = 0;
@@ -55,6 +59,7 @@ private:
     QTimer* updateTimer_ = nullptr;
     QLabel* ramLabel_ = nullptr;
     QLabel* cpuLabel_ = nullptr;
+    QLabel* appRamLabel_ = nullptr;
     QLabel* indexSpeedLabel_ = nullptr;
     QLabel* searchLatencyLabel_ = nullptr;
     QLabel* semanticCacheLabel_ = nullptr;

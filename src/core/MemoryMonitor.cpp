@@ -64,7 +64,7 @@ int MemoryMonitor::sampleCpuPercent() {
     m_prevKernel = kernelNow;
     m_prevUser = userNow;
     const quint64 total = kernelDelta + userDelta;
-    if (total == 0) return m_cpuPercent.load();
+    if (total == 0 || idleDelta > total) return m_cpuPercent.load();
     // Kernel time includes idle time on Windows.
     const int busy = static_cast<int>(((total - idleDelta) * 100) / total);
     return qBound(0, busy, 100);
@@ -74,54 +74,23 @@ int MemoryMonitor::sampleCpuPercent() {
 }
 
 void MemoryMonitor::checkMemory() {
+    bool valid = false;
 #ifdef Q_OS_WIN
     MEMORYSTATUSEX mem = {};
     mem.dwLength = sizeof(mem);
-    if (GlobalMemoryStatusEx(&mem)) {
-        m_freeRAM.store(static_cast<qint64>(mem.ullAvailPhys));
-        m_totalRAM.store(static_cast<qint64>(mem.ullTotalPhys));
-        if (mem.ullTotalPhys > 0) {
-            m_percentFree.store(static_cast<int>(
-                (mem.ullAvailPhys * 100) / mem.ullTotalPhys));
-        }
+    if (GlobalMemoryStatusEx(&mem) && mem.ullTotalPhys > 0 && mem.ullAvailPhys <= mem.ullTotalPhys) {
+        const auto free = static_cast<qint64>(mem.ullAvailPhys);
+        const auto total = static_cast<qint64>(mem.ullTotalPhys);
+        m_freeRAM.store(free);
+        m_totalRAM.store(total);
+        m_percentFree.store(static_cast<int>((mem.ullAvailPhys * 100) / mem.ullTotalPhys));
+        m_pressureLevel.store(classifyMemory(free, total, m_pressureLevel.load()));
+        valid = true;
     }
-#else
-    m_percentFree.store(100);
 #endif
-
+    m_sampleValid.store(valid);
     m_cpuPercent.store(sampleCpuPercent());
-
-    const int pct = m_percentFree.load();
-
-    // Hysteresis: enter critical at <25, leave at >35;
-    // enter warning at <50, leave at >60. Prevents flapping.
-    if (pct < 25) {
-        if (!m_criticalMode.exchange(true)) {
-            m_warningMode.store(true);
-            DS_WARN("MemoryMonitor",
-                QString("CRITICAL: Free RAM %1% (< 25%). Throttling background work.")
-                    .arg(pct));
-            emit pressureCritical();
-        }
-    } else if (pct < 50) {
-        if (m_criticalMode.load() && pct > 35) {
-            m_criticalMode.store(false);
-        }
-        if (!m_warningMode.exchange(true) && !m_criticalMode.load()) {
-            DS_WARN("MemoryMonitor",
-                QString("WARNING: Free RAM %1% (< 50%). Slowing indexing.")
-                    .arg(pct));
-            emit pressureWarning();
-        }
-    } else if (pct > 60) {
-        const bool wasHot = m_criticalMode.exchange(false) | m_warningMode.exchange(false);
-        if (wasHot) {
-            DS_INFO("MemoryMonitor",
-                QString("RECOVERED: Free RAM %1%. Resuming normal operation.")
-                    .arg(pct));
-            emit pressureRecovered();
-        }
-    }
+    emit sampleUpdated();
 }
 
 } // namespace DocuSearch

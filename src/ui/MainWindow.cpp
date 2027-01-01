@@ -107,6 +107,7 @@
 #include <QFile>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QFontMetrics>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QPushButton>
@@ -119,6 +120,7 @@
 #ifdef Q_OS_WIN
 #  include <windows.h>
 #  include <windowsx.h>
+#  include <psapi.h>
 #endif
 
 #include <sqlite3.h>
@@ -222,8 +224,9 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
     };
 
-    setWindowTitle(QString("%1 %2 - Offline Document Search")
-                   .arg(Constants::kAppName, Constants::kAppVersion));
+    setWindowTitle(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE")
+        ? QStringLiteral("Docu-Search Preview R5b (1.7.26 base) — Offline Document Search")
+        : QString("%1 %2 - Offline Document Search").arg(Constants::kAppName, Constants::kAppVersion));
 
     // Frameless window so our custom title bar replaces the native one.
     Qt::WindowFlags flags = windowFlags();
@@ -443,12 +446,8 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
     // v1.7.22: live RAM/CPU monitor + graceful degradation. Semantic
     // search stays on; OCR/extraction slow or pause under pressure.
     memoryMonitor_ = std::make_unique<MemoryMonitor>(this);
-    connect(memoryMonitor_.get(), &MemoryMonitor::pressureWarning,
-            this, &MainWindow::onMemoryPressureWarning);
-    connect(memoryMonitor_.get(), &MemoryMonitor::pressureCritical,
-            this, &MainWindow::onMemoryPressureCritical);
-    connect(memoryMonitor_.get(), &MemoryMonitor::pressureRecovered,
-            this, &MainWindow::onMemoryPressureRecovered);
+    connect(memoryMonitor_.get(), &MemoryMonitor::sampleUpdated,
+            this, &MainWindow::refreshMemoryStatus);
     memoryMonitor_->startMonitoring();
 
     degradation_ = std::make_unique<GracefulDegradation>(this);
@@ -458,10 +457,8 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
     degradation_->setHealthyTickMs(200 + tierCfg.indexingPauseMs);
     connect(degradation_.get(), &GracefulDegradation::degradationLevelChanged,
             this, [this](DegradationLevel lvl) {
-        if (memoryStatusLbl_) {
-            memoryStatusLbl_->setText(
-                QStringLiteral("RAM: %1").arg(GracefulDegradation::levelName(lvl)));
-        }
+        if (lvl != DegradationLevel::Emergency && embeddingController_)
+            embeddingController_->ensureBackfill();
         statusBar()->showMessage(
             QStringLiteral("System pressure: %1")
                 .arg(GracefulDegradation::levelName(lvl)), 4000);
@@ -1151,7 +1148,7 @@ void MainWindow::buildTitleBar() {
     h->addWidget(appLogoLbl_);
 
     // Title text: "DocuSearch" (bold). No version subtitle — keep it minimal.
-    titleBarText_ = new QLabel("DocuSearch", titleBar_);
+    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5b") : QStringLiteral("DocuSearch"), titleBar_);
     titleBarText_->setObjectName("titleBarText");
     h->addWidget(titleBarText_);
 
@@ -1250,9 +1247,10 @@ void MainWindow::buildCentral() {
     sidebarList_->setViewMode(QListView::ListMode);
     sidebarList_->setFlow(QListView::LeftToRight);
     sidebarList_->setWrapping(false);
-    sidebarList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sidebarList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     sidebarList_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    sidebarList_->setFixedHeight(36);
+    sidebarList_->setFixedHeight(43);
+    sidebarList_->setIconSize(QSize(18,18));
     sidebarList_->setSelectionMode(QAbstractItemView::SingleSelection);
     sidebarList_->setFocusPolicy(Qt::NoFocus);
     // topMenuList styling handled by global QSS in applyTheme().
@@ -1266,7 +1264,7 @@ void MainWindow::buildCentral() {
         item->setData(Qt::UserRole, navLabels[i]);
         // Width must fit [icon][gap][longest label] plus QSS padding —
         // a tighter box silently clipped the leading glyph off some items.
-        item->setSizeHint(QSize(112, 28));
+        item->setToolTip(navLabels[i]);
         item->setTextAlignment(Qt::AlignCenter);
     }
     // No initial selection — the strip is action buttons, not tabs.
@@ -1390,6 +1388,7 @@ void MainWindow::buildCentral() {
 
     rpLay->addWidget(rightSplitter_);
     mainSplitter_->addWidget(rightPanelWrap);
+    if (auto* handle = mainSplitter_->handle(2)) handle->setToolTip("Drag to resize the metadata and notes panel.");
 
     // Stretch factors: results=340, viewer=flex, right=300
     mainSplitter_->setStretchFactor(0, 0);
@@ -1492,10 +1491,10 @@ void MainWindow::buildStatusBar() {
         "Setup required — no Windows OCR language pack installed; click for steps.");
     sb->addPermanentWidget(ocrStatusWidget_);
 
-    memoryStatusLbl_ = new QLabel(QStringLiteral("RAM: Healthy"), sb);
+    memoryStatusLbl_ = new QLabel(QStringLiteral("System RAM: checking"), sb);
     memoryStatusLbl_->setObjectName(QStringLiteral("memoryStatus"));
     memoryStatusLbl_->setToolTip(
-        QStringLiteral("Live memory-pressure state. Click Stats for the full health dashboard."));
+        QStringLiteral("System physical memory available to all programs. See Stats for details."));
     sb->addPermanentWidget(memoryStatusLbl_);
 
     // Semantic search toggle — custom slider pill (matches Pastel Pop design).
@@ -1776,6 +1775,11 @@ void MainWindow::refreshAllIcons() {
         if (!item) continue;
         QColor iconColor(navColors[i % navColors.size()]);
         item->setIcon(loadLucideIcon(navIcons[i], iconColor, 18));
+        QFont font = sidebarList_->font();
+        font.setPixelSize(12);
+        font.setWeight(QFont::DemiBold);
+        item->setFont(font);
+        item->setSizeHint(QSize(QFontMetrics(font).horizontalAdvance(item->text()) + 52, 32));
     }
 
     // ---- Title bar icons ----
@@ -1887,6 +1891,11 @@ void MainWindow::onSearch(const QString& query) {
         // pure-filter query like "type:pdf" has no words — keyword-only.
         const bool wantSemantic = semanticEnabled_ && bgeService_
             && bgeService_->isReady() && hybridSearch_
+            && parsed.valid && !parsed.explicitBoolean
+            && parsed.folderFilter.isEmpty() && parsed.dateFilter.isEmpty()
+            && parsed.sizeMin.isEmpty() && parsed.sizeMax.isEmpty()
+            && parsed.tagFilter.isEmpty() && !parsed.favoritesOnly
+            && !parsed.ocrOnly && !parsed.needsOcrOnly
             && !semanticQuery.isEmpty() && !searchWorkersStop_.load();
 
         // v1.7.3/1.7.4: hide stale entries (file deleted/moved while the
@@ -1921,6 +1930,11 @@ void MainWindow::onSearch(const QString& query) {
 
         if (!wantSemantic) {
             lastSearchLatencyMs_ = t.elapsed();
+            if (!parsed.valid) {
+                resultsPane_->setAiSummary(QString());
+                statusBar()->showMessage(parsed.errorMessage, 10000);
+                return;
+            }
             // Keyword-only search (existing behavior).
             resultsPane_->setAiSummary(QString());
             statusBar()->showMessage(
@@ -2247,6 +2261,16 @@ void MainWindow::onFileSelected(qint64 fileId, const QString& path) {
     if (!repo_ || !db_) return;
     selectedFileId_ = fileId;
     selectedPath_   = path;
+    if (fileId == 0 || path.isEmpty()) {
+        metadataPane_->clearRecord();
+        tagsNotesPane_->setFileId(0);
+        tagsNotesPane_->setTags({});
+        tagsNotesPane_->setNote({});
+        previewPane_->clear();
+        previewPane_->setVisible(true);
+        if (filePreviewPane_) filePreviewPane_->clearPreview();
+        return;
+    }
 
     // v1.7.4 SELF-HEAL: a result row whose file no longer exists used to
     // land here and surface as "File not found or locked" / "Cannot open
@@ -2508,26 +2532,20 @@ void MainWindow::showWelcomeDialog() {
     if (addChosen) onAddFolder();   // straight into the folder picker
 }
 
-void MainWindow::onMemoryPressureWarning() {
-    if (memoryStatusLbl_)
-        memoryStatusLbl_->setText(QStringLiteral("RAM: Warning"));
-    statusBar()->showMessage(
-        QStringLiteral("Memory is tight — extraction slowed. Search stays live."), 5000);
-}
-
-void MainWindow::onMemoryPressureCritical() {
-    if (memoryStatusLbl_)
-        memoryStatusLbl_->setText(QStringLiteral("RAM: Critical"));
-    statusBar()->showMessage(
-        QStringLiteral("Low memory — OCR paused, AI indexing slowed. "
-                       "Search stays instant."), 6000);
-}
-
-void MainWindow::onMemoryPressureRecovered() {
-    if (memoryStatusLbl_)
-        memoryStatusLbl_->setText(QStringLiteral("RAM: Healthy"));
-    statusBar()->showMessage(QStringLiteral("Memory recovered — background work resumed."), 4000);
-    if (embeddingController_) embeddingController_->ensureBackfill();
+void MainWindow::refreshMemoryStatus() {
+    if (!memoryStatusLbl_ || !memoryMonitor_) return;
+    if (!memoryMonitor_->hasValidSample()) {
+        memoryStatusLbl_->setText(QStringLiteral("System RAM: unavailable"));
+        memoryStatusLbl_->setToolTip(QStringLiteral("Windows did not provide a physical memory sample."));
+        return;
+    }
+    const auto level = memoryMonitor_->pressureLevel();
+    const QString levelName = GracefulDegradation::levelName(level);
+    QString text = QStringLiteral("System RAM: %1% free").arg(memoryMonitor_->percentageFree());
+    if (level != DegradationLevel::Healthy) text += QStringLiteral(" · ") + levelName;
+    memoryStatusLbl_->setText(text);
+    memoryStatusLbl_->setToolTip(QStringLiteral("System physical RAM available: %1 of %2. This includes all Windows programs, not just Docu-Search. Background pressure: %3. See Stats for the app's own RAM usage.")
+        .arg(Utils::formatFileSize(memoryMonitor_->freeRAM()), Utils::formatFileSize(memoryMonitor_->totalRAM()), levelName));
 }
 
 // v1.7.23 B3 (audit): automatic daily database backup for tiers that
@@ -2583,9 +2601,18 @@ void MainWindow::maybeRunAutomaticBackup() {
 HealthMetrics MainWindow::collectHealthMetrics() const {
     HealthMetrics m;
     if (memoryMonitor_) {
+        m.ramValid = memoryMonitor_->hasValidSample();
         m.ramFreePercent = memoryMonitor_->percentageFree();
+        m.ramAvailableBytes = memoryMonitor_->freeRAM();
+        m.ramTotalBytes = memoryMonitor_->totalRAM();
         m.cpuUsagePercent = memoryMonitor_->cpuPercent();
     }
+#ifdef Q_OS_WIN
+    PROCESS_MEMORY_COUNTERS counters{};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+        m.appResidentBytes = static_cast<qint64>(counters.WorkingSetSize);
+#endif
     if (extractionController_)
         m.indexingSpeedFilesPerMin = extractionController_->filesPerMinute();
     m.searchLatencyMs = static_cast<int>(lastSearchLatencyMs_);
@@ -2595,7 +2622,8 @@ HealthMetrics MainWindow::collectHealthMetrics() const {
         if (extracted > 0 && embedded >= 0)
             m.semanticCoveragePercent = static_cast<int>((embedded * 100) / extracted);
     }
-    if (degradation_)
+    if (!m.ramValid) m.currentDegradationLevel = QStringLiteral("Unavailable");
+    else if (degradation_)
         m.currentDegradationLevel = GracefulDegradation::levelName(degradation_->level());
     else
         m.currentDegradationLevel = QStringLiteral("Healthy");
@@ -4494,7 +4522,7 @@ void MainWindow::onAbout() {
                     "<hr>"
                     "<p style='font-size:14px; color:#666;'>&#10084; Made with love by <b>MinZ</b></p>"
                     "</div>")
-            .arg(Constants::kAppVersion));
+            .arg(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Preview R5b (1.7.26 base)") : QString(Constants::kAppVersion)));
     } catch (...) {
         // Best-effort - never crash on about.
     }

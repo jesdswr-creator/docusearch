@@ -6,6 +6,7 @@
 
 #include "../core/Types.h"
 #include <QString>
+#include <QStringList>
 
 namespace DocuSearch {
 
@@ -20,12 +21,18 @@ namespace DocuSearch {
 //   - fieldFilters: structured filters (type, date, folder, size) that we
 //     apply as plain SQL on the Files table after FTS5 narrows rows.
 struct ParsedQuery {
+    bool explicitBoolean = false;
+    QStringList booleanTokens;  // alternating quoted terms and explicit operators
     QString ftsQuery;        // may be empty if query is only filters
     QString typeFilter;      // e.g., "pdf" (lowercase)
     QString folderFilter;    // substring match on path
     QString dateFilter;      // e.g., "2026" -> year filter
     QString sizeMin;
     QString sizeMax;
+    qint64 minBytes = -1;
+    qint64 maxBytes = -1;
+    qint64 dateStart = -1;
+    qint64 dateEnd = -1;
     QString tagFilter;       // tag:<name> - file must have this tag
     bool    favoritesOnly = false;
     bool    ocrOnly       = false;

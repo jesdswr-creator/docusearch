@@ -5,6 +5,7 @@
 // ============================================================
 
 #include <QObject>
+#include "MemoryPressurePolicy.h"
 #include <QTimer>
 #include <atomic>
 #include <cstdint>
@@ -26,17 +27,14 @@ public:
     int percentageFree() const { return m_percentFree.load(); }
     int cpuPercent() const { return m_cpuPercent.load(); }
 
-    bool isCritical() const { return m_criticalMode.load(); }
-    bool isWarning() const { return m_warningMode.load(); }
-    bool isHealthy() const { return !m_warningMode.load() && !m_criticalMode.load(); }
+    bool hasValidSample() const { return m_sampleValid.load(); }
+    DegradationLevel pressureLevel() const { return m_pressureLevel.load(); }
 
     void startMonitoring();
     void stopMonitoring();
 
 signals:
-    void pressureWarning();    // Free RAM < 50%
-    void pressureCritical();   // Free RAM < 25%
-    void pressureRecovered();  // Free RAM recovered above hysteresis
+    void sampleUpdated();
 
 private slots:
     void checkMemory();
@@ -51,8 +49,8 @@ private:
     std::atomic<qint64> m_totalRAM{0};
     std::atomic<int> m_percentFree{100};
     std::atomic<int> m_cpuPercent{0};
-    std::atomic<bool> m_criticalMode{false};
-    std::atomic<bool> m_warningMode{false};
+    std::atomic<bool> m_sampleValid{false};
+    std::atomic<DegradationLevel> m_pressureLevel{DegradationLevel::Healthy};
 
 #ifdef Q_OS_WIN
     quint64 m_prevIdle = 0;

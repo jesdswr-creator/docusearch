@@ -78,7 +78,7 @@ void MetadataLayoutTest::widths() {
         {"File Name",r.filename},{"Path",r.path},{"Type","PDF Document"},{"Size","8.8 KB"},
         {"Created",r.createdDate.toString("dd MMM yyyy hh:mm AP")},
         {"Modified",r.modifiedDate.toString("dd MMM yyyy hh:mm AP")},
-        {"Hash (SHA-256)",r.hash},{"Index","Text"},{"Format supports","Text + Image"}};
+        {"Hash",r.hash},{"Index","Text"},{"Format","Text + Image"}};
     QMap<QString,QString> actual;
     for (auto* value : values) {
         auto* row=value->parentWidget();
@@ -92,7 +92,7 @@ void MetadataLayoutTest::widths() {
         actual.insert(label->text(),value->toPlainText());
         if (value->toPlainText() == r.path) path = value;
         if (value->toPlainText() == r.hash) hash = value;
-        QVERIFY(value->width() >= 50);
+        QVERIFY(value->width() >= 100);
         QCOMPARE(value->horizontalScrollBar()->maximum(), 0);
         QVERIFY2(value->document()->size().height() <= value->viewport()->height() + 3,
                  qPrintable(QString("Wrapped value cut vertically: %1 doc %2 viewport %3")
@@ -105,7 +105,7 @@ void MetadataLayoutTest::widths() {
     r.size=64ll*1024*1024+1;
     metadata->setRecord(r);
     auto* caption=hash->parentWidget()->findChild<QLabel*>("metaLabel",Qt::FindDirectChildrenOnly);
-    QCOMPARE(caption->text(),QStringLiteral("SHA-256 (prefix)"));
+    QCOMPARE(caption->text(),QStringLiteral("Hash prefix"));
     QVERIFY(caption->toolTip().contains("first 64 MiB"));
     QCOMPARE(hash->toPlainText(),r.hash);
     r.size=9000; metadata->setRecord(r);

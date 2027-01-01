@@ -17,6 +17,7 @@
 // ============================================================
 
 #include "WindowsOcrEngine.h"
+#include "OcrHelperProtocol.h"
 #include "../core/Logger.h"
 
 #include <QImage>
@@ -143,42 +144,18 @@ QString WindowsOcrEngine::ocrFile(const QString& path) {
         }
     }
 
-    if (proc.exitCode() != 0) {
-        DS_WARN("OCR", "OCR helper exited with code " + QString::number(proc.exitCode()));
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        DS_WARN("OCR", "OCR helper failed (exit code " + QString::number(proc.exitCode()) + ")");
+        return {};
     }
-
-    // Parse output: ===FILE===<path>\n<text>\n===END===
-    const QString output = QString::fromUtf8(proc.readAllStandardOutput());
-    const QStringList lines = output.split('\n', Qt::KeepEmptyParts);
-
-    QString text;
-    bool inFile = false;
-    for (const QString& line : lines) {
-        if (line.startsWith("===FILE===")) {
-            inFile = true;
-            continue;
-        }
-        if (line.startsWith("===END===")) {
-            inFile = false;
-            continue;
-        }
-        if (inFile) {
-            text += line + "\n";
-        }
+    const auto text = parseSingleOcrReply(proc.readAllStandardOutput());
+    if (!text) {
+        DS_WARN("OCR", "Invalid OCR helper response");
+        return {};
     }
-
-    // If we got back non-error text, OCR is definitely working. Update
-    // the cached available_ flag so the next status-bar refresh shows
-    // "Ready" instead of "Setup Required".
-    const QString trimmed = text.trimmed();
-    if (!trimmed.isEmpty() && !trimmed.startsWith('[')) {
-        if (!available_) {
-            DS_INFO("OCR", "OCR succeeded — marking Windows.Media.Ocr as available.");
-        }
-        available_ = true;
-        noLanguagePacks_ = false;
-    }
-
+    available_ = true;
+    noLanguagePacks_ = false;
+    const QString trimmed = text->trimmed();
     return trimmed;
 }
 

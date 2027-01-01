@@ -120,14 +120,14 @@ std::vector<HybridResult> HybridSearchEngine::search(
         //    aborts within one batch instead of hogging the pipeline.
         //    v1.7.22: budget is tier- and RAM-aware. Semantic search
         //    stays ON on low-end machines; we just scan fewer chunks.
-        int percentFree = 100;
+        DegradationLevel pressure = DegradationLevel::Healthy;
         if (auto* mon = MemoryMonitor::instance())
-            percentFree = mon->percentageFree();
+            pressure = mon->pressureLevel();
         const SystemTier tier = SystemProfiler::instance()
             ? SystemProfiler::instance()->tier()
             : SystemTier::MidRange;
         const SemanticConfig throttle =
-            SemanticSearchThrottle::getAdaptiveConfig(tier, percentFree);
+            SemanticSearchThrottle::getAdaptiveConfig(tier, pressure);
         const int semanticBudget = std::max(20,
             std::min(std::max(40, m_topK * 2), throttle.chunkBatchSize));
 
@@ -141,7 +141,7 @@ std::vector<HybridResult> HybridSearchEngine::search(
         int scanBudget = 250000;
         if (tier == SystemTier::LowEnd)  scanBudget = 100000;
         if (tier == SystemTier::HighEnd) scanBudget = 500000;
-        if (percentFree < 25)            scanBudget /= 2;
+        if (pressure >= DegradationLevel::Critical)            scanBudget /= 2;
 
         lastSemanticBudget_ = scanBudget;
         std::vector<SemanticHit> semanticHits =

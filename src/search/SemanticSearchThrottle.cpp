@@ -50,10 +50,10 @@ SemanticConfig SemanticSearchThrottle::getConfigUnderPressure(SystemTier tier) {
     return cfg;
 }
 
-SemanticConfig SemanticSearchThrottle::getAdaptiveConfig(SystemTier tier, int percentFreeRAM) {
-    if (percentFreeRAM > 50) {
+SemanticConfig SemanticSearchThrottle::getAdaptiveConfig(SystemTier tier, DegradationLevel pressure) {
+    if (pressure == DegradationLevel::Healthy) {
         return getConfigForTier(tier);  // Normal operation
-    } else if (percentFreeRAM > 25) {
+    } else if (pressure == DegradationLevel::Warning) {
         // Light pressure
         auto cfg = getConfigForTier(tier);
         cfg.chunkBatchSize = cfg.chunkBatchSize * 3 / 4;

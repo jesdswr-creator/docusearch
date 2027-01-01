@@ -8,6 +8,9 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <QSet>
+#include <QDateTime>
+#include <cmath>
+#include <limits>
 
 namespace DocuSearch {
 
@@ -19,7 +22,11 @@ ParsedQuery QueryParser::parse(const QString& raw) {
     if (s.isEmpty()) return q;
 
     // Tokenize while respecting quotes and field:value pairs
-    QStringList ftsTokens;
+    QStringList ftsTokens, allFtsTokens;
+    auto addTerm = [&](const QString& term, bool include = true) {
+        allFtsTokens.append(term);
+        if (include) ftsTokens.append(term);
+    };
     QList<QPair<QString, QString>> fields;
     // v1.7.15: words collected for the NATURAL-LANGUAGE semantic query
     // (see ParsedQuery::semanticText). Field filters, boolean operators
@@ -39,7 +46,8 @@ ParsedQuery QueryParser::parse(const QString& raw) {
         // Field:value?
         static const QRegularExpression fieldRe("^(\\w+):");
         auto m = fieldRe.match(s.mid(i));
-        if (m.hasMatch()) {
+        static const QSet<QString> supportedFields = {"type", "ext", "folder", "path", "date", "year", "size", "favorite", "fav", "ocr", "is", "tag"};
+        if (m.hasMatch() && supportedFields.contains(m.captured(1).toLower())) {
             const QString field = m.captured(1).toLower();
             i += m.capturedLength();
             // Value can be quoted or unquoted
@@ -68,7 +76,7 @@ ParsedQuery QueryParser::parse(const QString& raw) {
             if (i < n) ++i;
             if (!phrase.isEmpty()) {
                 // FTS5 phrase syntax: "phrase"
-                ftsTokens.append(Utils::fts5Quote(phrase));
+                addTerm(Utils::fts5Quote(phrase));
                 // A phrase is natural language — it belongs in the
                 // semantic query too (unless a preceding NOT negated it).
                 if (!semNegateNext) semTokens.append(phrase);
@@ -89,15 +97,17 @@ ParsedQuery QueryParser::parse(const QString& raw) {
             // embedded; a bare NOT negates the NEXT term, which must not
             // be embedded at all (embedding an excluded word would pull
             // the query vector toward exactly the wrong documents).
-            ftsTokens.append(tok);
+            q.explicitBoolean = true;
+            allFtsTokens.append(tok);
             if (tok == "NOT") semNegateNext = true;
             continue;
         }
 
         if (tok.startsWith('-')) {
             // Exclusion - convert to FTS5 NOT syntax
-            ftsTokens.append("NOT");
-            ftsTokens.append(Utils::fts5Quote(tok.mid(1)));
+            q.explicitBoolean = true;
+            allFtsTokens.append("NOT");
+            if (tok.size() > 1) addTerm(Utils::fts5Quote(tok.mid(1)));
             // Excluded word: deliberately left out of the semantic query.
             semNegateNext = false;
             continue;
@@ -105,7 +115,10 @@ ParsedQuery QueryParser::parse(const QString& raw) {
 
         if (tok.contains('*')) {
             // Prefix wildcard - FTS5 supports "prefix*"
-            ftsTokens.append(tok);  // bare token with * works in FTS5
+            // Quote the prefix itself, so punctuation cannot inject FTS syntax.
+            QString prefix = tok;
+            if (prefix.endsWith('*')) prefix.chop(1);
+            addTerm(Utils::fts5Quote(prefix) + (tok.endsWith('*') ? "*" : ""));
             // Semantic side: embed the bare prefix ("rail*" → "rail").
             if (!semNegateNext) {
                 QString w = tok;
@@ -149,10 +162,7 @@ ParsedQuery QueryParser::parse(const QString& raw) {
                 // them in content. If neither has the word, the document
                 // is not returned — which is correct behavior.
             };
-            if (stopWords.contains(tok.toLower())) {
-                continue;  // skip stop word
-            }
-            ftsTokens.append(Utils::fts5Quote(tok));
+            addTerm(Utils::fts5Quote(tok), !stopWords.contains(tok.toLower()));
         }
     }
 
@@ -161,7 +171,27 @@ ParsedQuery QueryParser::parse(const QString& raw) {
     // matches documents containing ALL words, not ANY word. Without explicit
     // AND, FTS5 treats space-separated tokens as OR by default, which returns
     // far too many results.
-    q.ftsQuery = ftsTokens.join(" AND ");
+    if (q.explicitBoolean) {
+        // Explicit operators take precedence over implicit conjunction. Do
+        // not strip stopwords here: this would change the user's expression.
+        bool previousTerm = false;
+        for (const QString& token : allFtsTokens) {
+            const bool op = token == "AND" || token == "OR" || token == "NOT";
+            if (op) {
+                if (!previousTerm) { q.valid = false; break; }
+                q.booleanTokens.append(token); previousTerm = false;
+            } else {
+                if (previousTerm) q.booleanTokens.append("AND");
+                q.booleanTokens.append(token); previousTerm = true;
+            }
+        }
+        if (!previousTerm) q.valid = false;
+        if (q.valid) q.ftsQuery = q.booleanTokens.join(' ');
+        else {
+            q.booleanTokens.clear();
+            q.errorMessage = "Use AND, OR or NOT between search terms; a negative-only search requires a positive term.";
+        }
+    } else q.ftsQuery = ftsTokens.join(" AND ");
 
     // Apply field filters
     for (const auto& f : fields) {
@@ -177,7 +207,11 @@ ParsedQuery QueryParser::parse(const QString& raw) {
             // "size:>10MB" or "size:1MB-10MB"
             if (val.startsWith(">")) q.sizeMin = val.mid(1);
             else if (val.startsWith("<")) q.sizeMax = val.mid(1);
-            else q.sizeMin = val;
+            else if (val.contains('-')) {
+                const auto bounds = val.split('-');
+                if (bounds.size() == 2) { q.sizeMin = bounds[0]; q.sizeMax = bounds[1]; }
+                else { q.valid = false; q.errorMessage = "Invalid size range."; }
+            } else q.sizeMin = val;
         } else if (field == "favorite" || field == "fav") {
             q.favoritesOnly = (val == "1" || val.toLower() == "true" || val.isEmpty());
         } else if (field == "ocr") {
@@ -201,6 +235,35 @@ ParsedQuery QueryParser::parse(const QString& raw) {
             // query too ("foo:bar" → the user wants documents about "bar").
             if (!val.trimmed().isEmpty()) semTokens.append(val.trimmed());
         }
+    }
+
+    // Validate and compile advanced filters once. A malformed filter must
+    // not silently broaden an explicit search.
+    if (!q.dateFilter.isEmpty()) {
+        QDate begin, end;
+        static const QRegularExpression yearPattern("^[0-9]{4}$");
+        if (yearPattern.match(q.dateFilter).hasMatch()) {
+            begin = QDate(q.dateFilter.toInt(), 1, 1); end = begin.addYears(1);
+        } else { begin = QDate::fromString(q.dateFilter, Qt::ISODate); end = begin.addDays(1); }
+        if (!begin.isValid() || !end.isValid()) { q.valid = false; q.errorMessage = "Use date:YYYY or date:YYYY-MM-DD."; }
+        else { q.dateStart = begin.startOfDay().toSecsSinceEpoch(); q.dateEnd = end.startOfDay().toSecsSinceEpoch(); }
+    }
+    auto parseSize = [](const QString& input) -> qint64 {
+        static const QRegularExpression re("^([0-9]+(?:\\.[0-9]+)?)([KMGT]?B)?$", QRegularExpression::CaseInsensitiveOption);
+        const auto match = re.match(input.trimmed());
+        if (!match.hasMatch()) return -1;
+        const QString units = match.captured(2).toUpper();
+        const int power = units.isEmpty() || units == "B" ? 0 : QString("KMGT").indexOf(units.front())+1;
+        bool ok = false;
+        const double bytes = match.captured(1).toDouble(&ok) * std::pow(1024.0, power);
+        if (!ok || !std::isfinite(bytes) || bytes < 0 || bytes >= double(std::numeric_limits<qint64>::max())) return -1;
+        return static_cast<qint64>(bytes);
+    };
+    if (!q.sizeMin.isEmpty()) q.minBytes = parseSize(q.sizeMin);
+    if (!q.sizeMax.isEmpty()) q.maxBytes = parseSize(q.sizeMax);
+    if ((!q.sizeMin.isEmpty() && q.minBytes < 0) || (!q.sizeMax.isEmpty() && q.maxBytes < 0) ||
+        (q.minBytes >= 0 && q.maxBytes >= 0 && q.minBytes > q.maxBytes)) {
+        q.valid = false; q.errorMessage = "Use a valid size filter, for example size:>10MB or size:1MB-10MB.";
     }
 
     // v1.7.15: build the natural-language semantic query text.

@@ -10,6 +10,12 @@
 // ============================================================
 
 #include "../src/search/QueryParser.h"
+#include "../src/search/SearchEngine.h"
+#include "../src/database/Database.h"
+#include "../src/database/Schema.h"
+#include "../src/database/FileRepository.h"
+#include <QSet>
+#include <QDateTime>
 
 #include <QtTest/QtTest>
 #include <QString>
@@ -69,15 +75,59 @@ private slots:
 
     void booleanAnd() {
         const auto q = QueryParser::parse("NOC AND examination");
-        QVERIFY(q.ftsQuery.contains("AND"));
+        QCOMPARE(q.ftsQuery, QStringLiteral("\"NOC\" AND \"examination\""));
     }
     void booleanOr() {
         const auto q = QueryParser::parse("NOC OR examination");
-        QVERIFY(q.ftsQuery.contains("OR"));
+        QCOMPARE(q.ftsQuery, QStringLiteral("\"NOC\" OR \"examination\""));
     }
     void booleanNot() {
         const auto q = QueryParser::parse("NOC NOT examination");
-        QVERIFY(q.ftsQuery.contains("NOT"));
+        QCOMPARE(q.ftsQuery, QStringLiteral("\"NOC\" NOT \"examination\""));
+    }
+
+    void malformedBooleanAndLiteralColons() {
+        for (const auto& query : {"OR alpha", "alpha AND", "alpha OR NOT bravo", "-draft", "alpha -"}) {
+            const auto result = QueryParser::parse(query);
+            QVERIFY(!result.valid);
+            QVERIFY(!result.errorMessage.isEmpty());
+        }
+        const auto colon = QueryParser::parse("10:30 C:\\folder\\memo.pdf unknown:value");
+        QVERIFY(colon.valid);
+        QVERIFY(colon.ftsQuery.contains("10:30"));
+        QVERIFY(colon.ftsQuery.contains("C:\\folder\\memo.pdf"));
+        QVERIFY(colon.ftsQuery.contains("unknown:value"));
+        QVERIFY(!QueryParser::parse("size:large").valid);
+        QVERIFY(!QueryParser::parse("date:2026-02-30").valid);
+    }
+
+    void actualBooleanAndFieldSearchResults() {
+        using namespace DocuSearch;
+        Database db; QString error;
+        QVERIFY(db.open(":memory:", &error)); QVERIFY(Schema::initialize(db));
+        FileRepository repo(db); SearchEngine engine(db, repo);
+        auto add = [&](const QString& name, const QString& text, const QString& ext, int year, qint64 size, bool ocr, bool indexed) {
+            FileRecord r; r.path = "D:/fixture/" + name; r.filename = name; r.extension=ext;
+            r.createdDate=QDate(year,1,1).startOfDay(); r.modifiedDate=r.createdDate; r.size=size;
+            const auto id=repo.upsertFile(r);
+            if (id <= 0 || (indexed && !repo.updateContent(id,text,ocr?"ocr":"native","content_done",ocr?"done":"not_needed"))) return qint64(0);
+            return id;
+        };
+        const auto alpha=add("first.pdf","alpha only","pdf",2026,2048,true,true);
+        const auto bravo=add("second.pdf","bravo only","pdf",2025,1024,false,true);
+        const auto both=add("alpha-name.pdf","alpha bravo","pdf",2026,4096,false,true);
+        const auto neither=add("other.docx","charlie","docx",2026,5000,false,true);
+        const auto nameOnly=add("alpha pending.pdf","","pdf",2026,1024,false,false);
+        QVERIFY(alpha && bravo && both && neither && nameOnly);
+        auto ids=[&](const QString& query) { QSet<qint64> result; for (const auto& hit : engine.search(query,50)) result.insert(hit.fileId); return result; };
+        QCOMPARE(ids("alpha OR bravo"), (QSet<qint64>{alpha,bravo,both,nameOnly}));
+        QCOMPARE(ids("alpha AND bravo"), (QSet<qint64>{both}));
+        QCOMPARE(ids("alpha NOT bravo"), (QSet<qint64>{alpha,nameOnly}));
+        QCOMPARE(ids("alpha -bravo type:pdf"), (QSet<qint64>{alpha,nameOnly}));
+        QCOMPARE(ids("alpha OR bravo date:2026 size:2KB-3KB is:ocr"), (QSet<qint64>{alpha}));
+        QCOMPARE(ids("date:2025"), (QSet<qint64>{bravo}));
+        QCOMPARE(ids("is:ocr"), (QSet<qint64>{alpha}));
+        QVERIFY(ids("alpha OR").isEmpty());
     }
 
     // ---- exclusion --------------------------------------------------------
@@ -93,7 +143,7 @@ private slots:
     void prefixWildcard() {
         const auto q = QueryParser::parse("rail*");
         // FTS5 supports prefix queries via the * suffix on a bare token
-        QVERIFY(q.ftsQuery.contains("rail*"));
+        QCOMPARE(q.ftsQuery, QStringLiteral("\"rail\"*"));
     }
 
     // ---- field filters ----------------------------------------------------

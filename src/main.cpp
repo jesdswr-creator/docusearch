@@ -242,7 +242,7 @@ int main(int argc, char* argv[]) {
     QObject::connect(dbWatch, &QFutureWatcher<void>::finished, &app,
         [&app, &w, &splash, &splashClock, &showWindowAndDropSplash, startup, dbWatch]() {
             dbWatch->deleteLater();
-            if (!startup->db || !startup->db->isOpen()) {
+            if (!startup->db || !startup->db->isOpen() || !startup->error.isEmpty()) {
                 const QString err = startup->error.isEmpty()
                                         ? QStringLiteral("unknown error")
                                         : startup->error;
@@ -253,7 +253,7 @@ int main(int argc, char* argv[]) {
                 // the user sees only a splash that never goes away.
                 splash.fadeOutAndClose([err]() {
                     QMessageBox::critical(nullptr, QStringLiteral("Database Error"),
-                        QStringLiteral("Failed to open database:\n") + err);
+                        QStringLiteral("Failed to prepare database:\n") + err);
                     QTimer::singleShot(0, qApp,
                                        []() { QApplication::quit(); });
                 });
@@ -268,6 +268,8 @@ int main(int argc, char* argv[]) {
                 DS_ERROR("App", QString("MainWindow construction failed: %1")
                                     .arg(e.what()));
                 splash.fadeOutAndClose([]() {
+                    QMessageBox::critical(nullptr, QStringLiteral("Startup Error"),
+                        QStringLiteral("Docu-Search could not start. Please check the application log."));
                     QTimer::singleShot(0, qApp,
                                        []() { QApplication::quit(); });
                 });
@@ -276,6 +278,8 @@ int main(int argc, char* argv[]) {
                 DS_ERROR("App", "MainWindow construction failed: "
                                 "unknown exception");
                 splash.fadeOutAndClose([]() {
+                    QMessageBox::critical(nullptr, QStringLiteral("Startup Error"),
+                        QStringLiteral("Docu-Search could not start. Please check the application log."));
                     QTimer::singleShot(0, qApp,
                                        []() { QApplication::quit(); });
                 });
