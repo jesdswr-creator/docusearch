@@ -150,7 +150,10 @@ add_executable(tst_BackgroundWorkloadStandalone tst_BackgroundWorkloadStandalone
 target_link_libraries(tst_BackgroundWorkloadStandalone PRIVATE Threads::Threads)
 add_test(NAME tst_BackgroundWorkloadStandalone COMMAND tst_BackgroundWorkloadStandalone)
 add_executable(tst_WelcomeSettings tst_WelcomeSettings.cpp)
-target_link_libraries(tst_WelcomeSettings PRIVATE Qt6::Test Qt6::Core)
+target_link_libraries(tst_WelcomeSettings PRIVATE Qt6::Test Qt6::Widgets)
+if(MSVC)
+    target_compile_options(tst_WelcomeSettings PRIVATE /utf-8)
+endif()
 docusearch_add_qt_test_result(tst_WelcomeSettings)
 target_link_libraries(tst_Wiring PRIVATE Qt6::Concurrent)
 

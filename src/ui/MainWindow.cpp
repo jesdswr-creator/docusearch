@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "MainWindow.h"
+#include "WelcomeDialog.h"
 #include "Theme.h"
 #include "IconUtils.h"
 #include "ModernTooltip.h"
@@ -2378,43 +2379,9 @@ void MainWindow::showWelcomeDialog() {
     settings_.welcomeDone = true;
     Config::instance().recordWelcomeShown();
 
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("Welcome to Docu-Search"));
-    dlg.setMinimumWidth(460);
-    auto* v = new QVBoxLayout(&dlg);
-    v->setContentsMargins(24, 22, 24, 18);
-    v->setSpacing(14);
-
-    auto* head = new QLabel(tr("Welcome to Docu-Search"), &dlg);
-    head->setStyleSheet(QStringLiteral(
-        "font-size:19px; font-weight:800; background:transparent; color:%1;")
-        .arg(Theme::active().primaryStrong));
-    v->addWidget(head);
-
-    auto* body = new QLabel(tr(
-        "Add a folder to start building your searchable library.\n\n"
-        "Docu-Search discovers and indexes file names first. Searches inside files "
-        "improve as text is extracted and scanned pages and images are processed by OCR. "
-        "With AI enabled and available, meaning-based matches become more useful as the AI index grows.\n\n"
-        "You can continue using your computer while this work runs in the background. "
-        "Allow processing to finish for the fullest results. The Extracted and Embedded counts show progress."
-    ), &dlg);
-    body->setWordWrap(true);
-    body->setTextFormat(Qt::PlainText);
-    v->addWidget(body);
-
-    auto* row = new QHBoxLayout();
-    row->addStretch();
-    auto* later = new QPushButton(tr("Later"), &dlg);
-    later->setObjectName(QStringLiteral("secondaryBtn"));
-    auto* add = new QPushButton(tr("Add a folder"), &dlg);
-    add->setObjectName(QStringLiteral("primaryBtn"));
-    add->setDefault(true);
-    row->addWidget(later);
-    row->addWidget(add);
-    v->addLayout(row);
-    connect(add, &QPushButton::clicked, &dlg, &QDialog::accept);
-    connect(later, &QPushButton::clicked, &dlg, &QDialog::reject);
+    WelcomeDialog dlg(this, tr("Welcome to Docu-Search"),
+                      Theme::active().primaryStrong, Theme::active().primary,
+                      Theme::active().muted);
     if (dlg.exec() == QDialog::Accepted) onAddFolder();
 }
 

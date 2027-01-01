@@ -2,10 +2,55 @@
 #include <QtTest/QtTest>
 #include <QTemporaryDir>
 #include <QSettings>
+#include "../src/ui/WelcomeDialog.h"
 
 class TestWelcomeSettings : public QObject {
     Q_OBJECT
 private slots:
+    void actualDialogLayoutAndActions() {
+        using DocuSearch::WelcomeDialog;
+        WelcomeDialog dlg(nullptr, QStringLiteral("Welcome to Docu-Search"),
+                          "#123456", QColor("#168AAD"), "#475569");
+        dlg.show();
+        QCoreApplication::processEvents();
+        QCOMPARE(dlg.windowTitle(), QStringLiteral("Welcome to Docu-Search"));
+        const auto steps = dlg.findChildren<QWidget*>("welcomeStep");
+        QCOMPARE(steps.size(), qsizetype(3));
+        const QStringList headings = {
+            QStringLiteral("Indexing"), QStringLiteral("File-name search"),
+            QStringLiteral("Extraction + OCR + AI")
+        };
+        const QStringList colors = {"#10b981", "#168aad", "#8b5cf6"};
+        int previousBottom = -1;
+        for (qsizetype i = 0; i < steps.size(); ++i) {
+            QWidget* row = steps[i];
+            auto* text = row->findChild<QLabel*>("welcomeStepText");
+            auto* dot = row->findChild<QLabel*>("welcomeStepDot");
+            QVERIFY(text && dot && text->isVisible() && dot->isVisible());
+            QVERIFY(text->text().startsWith("<b>" + headings[i]));
+            QVERIFY(dot->styleSheet().contains(colors[i]));
+            QVERIFY(text->wordWrap());
+            QVERIFY(row->geometry().top() > previousBottom);
+            QVERIFY(text->geometry().height() >= text->heightForWidth(text->width()));
+            QVERIFY(dot->geometry().right() < text->geometry().left());
+            previousBottom = row->geometry().bottom();
+        }
+        auto* footer = dlg.findChild<QLabel*>("welcomeFooter");
+        QVERIFY(footer && footer->isVisible() && footer->text().contains("Extracted and Embedded"));
+        QVERIFY(footer->geometry().top() > previousBottom);
+        QVERIFY(footer->height() >= footer->heightForWidth(footer->width()));
+        auto* add = dlg.findChild<QPushButton*>("primaryBtn");
+        auto* later = dlg.findChild<QPushButton*>("secondaryBtn");
+        QVERIFY(add && later && add->isDefault());
+        QVERIFY(dlg.rect().contains(add->geometry()) && dlg.rect().contains(later->geometry()));
+        QSignalSpy accepted(&dlg, &QDialog::accepted);
+        QTest::mouseClick(add, Qt::LeftButton);
+        QCOMPARE(accepted.count(), 1);
+        dlg.show();
+        QSignalSpy rejected(&dlg, &QDialog::rejected);
+        QTest::mouseClick(later, Qt::LeftButton);
+        QCOMPARE(rejected.count(), 1);
+    }
     void freshProfileOnlyOnce() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -52,5 +97,5 @@ private slots:
         QVERIFY(!DocuSearch::prepareWelcomeForProfile(restart, false));
     }
 };
-QTEST_GUILESS_MAIN(TestWelcomeSettings)
+QTEST_MAIN(TestWelcomeSettings)
 #include "tst_WelcomeSettings.moc"
