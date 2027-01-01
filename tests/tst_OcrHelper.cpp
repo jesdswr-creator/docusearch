@@ -221,6 +221,7 @@ private slots:
             const auto stderrBytes=proc.readAllStandardError();
             if(stderrBytes.contains("No OCR language packs"))QSKIP("Windows OCR language packs unavailable");
             const auto result=classifyOcrHelperResult(proc.exitStatus(),proc.exitCode(),proc.readAllStandardOutput());
+            if(!result.succeeded()) qWarning() << "Actual WinRT OCR failed:" << proc.exitStatus() << proc.exitCode() << result.diagnostic << stderrBytes;
             if(path==blankPath){QCOMPARE(result.outcome,OcrOutcome::NoText);QVERIFY(result.text.isEmpty());}
             else {QCOMPARE(result.outcome,OcrOutcome::Text);QVERIFY2(result.text.contains("527"),qPrintable(result.text));}
             QFile fast(dir.filePath("transfer-candidate.png"));
@@ -230,6 +231,7 @@ private slots:
             QProcess candidate;candidate.setProgram(helper);candidate.setArguments({fast.fileName()});candidate.start();
             QVERIFY(candidate.waitForStarted(5000));QVERIFY(candidate.waitForFinished(30000));
             const auto transferred=classifyOcrHelperResult(candidate.exitStatus(),candidate.exitCode(),candidate.readAllStandardOutput());
+            if(!transferred.succeeded()) qWarning() << "Transferred WinRT OCR failed:" << candidate.exitStatus() << candidate.exitCode() << transferred.diagnostic << candidate.readAllStandardError();
             QCOMPARE(transferred.outcome,result.outcome);
             QCOMPARE(transferred.text,result.text);
         }

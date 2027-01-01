@@ -64,35 +64,40 @@ set(TEST_SOURCES
 find_package(Qt6 REQUIRED COMPONENTS Test Sql Concurrent Widgets)
 find_package(SQLite3 REQUIRED)
 
-# Helper: declare one test executable
+# Compile identical shared production translation units once per native
+# test configuration. Every suite still runs its own executable and test
+# cases; only redundant compilation/linking work is removed.
+add_library(docusearch_test_common STATIC ${TEST_SOURCES})
+target_include_directories(docusearch_test_common PUBLIC
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core
+    ${CMAKE_SOURCE_DIR}/src/database ${CMAKE_SOURCE_DIR}/src/search
+    ${CMAKE_SOURCE_DIR}/src/indexer)
+target_link_libraries(docusearch_test_common PUBLIC Qt6::Test Qt6::Sql SQLite::SQLite3)
+target_compile_definitions(docusearch_test_common PUBLIC
+    QT_DISABLE_DEPRECATED_BEFORE=0x060000 NOMINMAX WIN32_LEAN_AND_MEAN
+    UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    set_target_properties(docusearch_test_common PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(docusearch_test_common PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
+endif()
+
+# Qt on hosted Windows can route default QtTest output to the debugger
+# rather than CTest stdout. Explicit text log per suite retains exact
+# PASS/FAIL/SKIP case evidence without changing behavior or exit status.
+function(docusearch_add_qt_test_result name)
+    add_test(NAME ${name} COMMAND ${name} -o "${CMAKE_CURRENT_BINARY_DIR}/${name}.txt,txt")
+endfunction()
+
 function(docusearch_add_test name)
-    add_executable(${name} ${name}.cpp ${TEST_SOURCES})
-    target_include_directories(${name} PRIVATE
-        ${CMAKE_SOURCE_DIR}/src
-        ${CMAKE_SOURCE_DIR}/src/core
-        ${CMAKE_SOURCE_DIR}/src/database
-        ${CMAKE_SOURCE_DIR}/src/search
-        ${CMAKE_SOURCE_DIR}/src/indexer
-    )
-    target_link_libraries(${name} PRIVATE
-        Qt6::Test
-        Qt6::Sql
-        SQLite::SQLite3
-    )
-    target_compile_definitions(${name} PRIVATE
-        QT_DISABLE_DEPRECATED_BEFORE=0x060000
-        NOMINMAX
-        WIN32_LEAN_AND_MEAN
-        UNICODE
-        _UNICODE
-        _CRT_SECURE_NO_WARNINGS
-    )
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE docusearch_test_common)
     if(MSVC)
         set_target_properties(${name} PROPERTIES
             MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
         target_compile_options(${name} PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
     endif()
-    add_test(NAME ${name} COMMAND ${name})
+    docusearch_add_qt_test_result(${name})
 endfunction()
 
 # ---- The tests --------------------------------------------------------
@@ -146,7 +151,7 @@ target_link_libraries(tst_BackgroundWorkloadStandalone PRIVATE Threads::Threads)
 add_test(NAME tst_BackgroundWorkloadStandalone COMMAND tst_BackgroundWorkloadStandalone)
 add_executable(tst_WelcomeSettings tst_WelcomeSettings.cpp)
 target_link_libraries(tst_WelcomeSettings PRIVATE Qt6::Test Qt6::Core)
-add_test(NAME tst_WelcomeSettings COMMAND tst_WelcomeSettings)
+docusearch_add_qt_test_result(tst_WelcomeSettings)
 target_link_libraries(tst_Wiring PRIVATE Qt6::Concurrent)
 
 # ---- Scan pipeline tests (v1.7.24) -------------------------------------
@@ -188,7 +193,7 @@ if(MSVC)
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_DuplicateProgressDialog PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
 endif()
-add_test(NAME tst_DuplicateProgressDialog COMMAND tst_DuplicateProgressDialog)
+docusearch_add_qt_test_result(tst_DuplicateProgressDialog)
 set_tests_properties(tst_DuplicateProgressDialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # ---- Title bar widget test (v1.7.24) -----------------------------------
@@ -214,7 +219,7 @@ if(MSVC)
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_MetadataLayout PRIVATE /permissive- /W3 /utf-8 /Zc:__cplusplus)
 endif()
-add_test(NAME tst_MetadataLayout COMMAND tst_MetadataLayout)
+docusearch_add_qt_test_result(tst_MetadataLayout)
 set_tests_properties(tst_MetadataLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 
@@ -230,7 +235,7 @@ if(MSVC)
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_DuplicateSelectionClear PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
 endif()
-add_test(NAME tst_DuplicateSelectionClear COMMAND tst_DuplicateSelectionClear)
+docusearch_add_qt_test_result(tst_DuplicateSelectionClear)
 set_tests_properties(tst_DuplicateSelectionClear PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # ---- OCR helper test (separate function — no SQLite deps) -------------
@@ -260,7 +265,7 @@ if(MSVC)
     set_target_properties(tst_OcrHelper PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_OcrHelper PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
-    add_test(NAME tst_OcrHelper COMMAND tst_OcrHelper)
+    docusearch_add_qt_test_result(tst_OcrHelper)
     set_tests_properties(tst_OcrHelper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
@@ -316,7 +321,7 @@ if(MSVC AND DOCUSEARCH_HAS_PDFIUM)
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_ExtractorFuzz PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
     add_dependencies(tst_ExtractorFuzz docusearch_ocr_helper)
-    add_test(NAME tst_ExtractorFuzz COMMAND tst_ExtractorFuzz)
+    docusearch_add_qt_test_result(tst_ExtractorFuzz)
 endif()
 
 # R5: real online/WAL snapshot and archive round-trip, isolated temp files.
@@ -326,4 +331,4 @@ target_link_libraries(tst_BackupManager PRIVATE Qt6::Test Qt6::Core SQLite::SQLi
 if(MSVC)
     target_compile_options(tst_BackupManager PRIVATE /permissive- /W3 /utf-8 /Zc:__cplusplus)
 endif()
-add_test(NAME tst_BackupManager COMMAND tst_BackupManager)
+docusearch_add_qt_test_result(tst_BackupManager)
