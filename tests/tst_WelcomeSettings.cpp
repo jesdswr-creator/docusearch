@@ -12,6 +12,7 @@ private slots:
         WelcomeDialog dlg(nullptr, QStringLiteral("Welcome to Docu-Search"),
                           "#123456", QColor("#168AAD"), "#475569");
         dlg.show();
+        dlg.resize(dlg.minimumWidth(), dlg.minimumHeight());
         QCoreApplication::processEvents();
         QCOMPARE(dlg.windowTitle(), QStringLiteral("Welcome to Docu-Search"));
         const auto steps = dlg.findChildren<QWidget*>("welcomeStep");
@@ -31,6 +32,7 @@ private slots:
             QVERIFY(dot->styleSheet().contains(colors[i]));
             QVERIFY(text->wordWrap());
             QVERIFY(row->geometry().top() > previousBottom);
+            qInfo() << "welcome geometry" << dlg.size() << row->geometry() << text->geometry() << "required" << text->heightForWidth(text->width()) << "sizeHint" << text->sizeHint() << "row hfw" << row->heightForWidth(row->width());
             QVERIFY(text->geometry().height() >= text->heightForWidth(text->width()));
             QVERIFY(dot->geometry().right() < text->geometry().left());
             previousBottom = row->geometry().bottom();

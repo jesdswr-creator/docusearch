@@ -91,6 +91,16 @@ public:
         v->addLayout(buttons);
         connect(add, &QPushButton::clicked, this, &QDialog::accept);
         connect(later, &QPushButton::clicked, this, &QDialog::reject);
+
+        // Reserve the wrapped content height at the narrowest allowed width.
+        // Qt's default dialog sizeHint can underallocate the longest rich-text
+        // step when nested layouts calculate height-for-width independently.
+        v->activate();
+        const int minHeight = qMax(v->minimumSize().height(),
+                                   v->totalHeightForWidth(minimumWidth()));
+        setMinimumHeight(minHeight);
+        const int initialWidth = qMax(minimumWidth(), sizeHint().width());
+        resize(initialWidth, qMax(minHeight, v->totalHeightForWidth(initialWidth)));
     }
 
 private:

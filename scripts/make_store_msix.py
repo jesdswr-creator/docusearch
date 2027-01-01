@@ -57,7 +57,8 @@ def sha(path):
 def checked_members(z):
     seen = {}
     for entry in z.infolist():
-        name = entry.filename
+        name = entry.orig_filename
+        check(name == entry.filename and "\x00" not in name, "ZIP member normalized or truncated by reader")
         parts = name.rstrip("/").split("/")
         check(name and not any(x in ("", ".", "..") or ":" in x or "\\" in x
                                or x.endswith((" ", ".")) for x in parts),

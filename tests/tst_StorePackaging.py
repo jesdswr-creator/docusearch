@@ -22,7 +22,10 @@ class StorePackagingTest(unittest.TestCase):
         path = self.root / filename
         with zipfile.ZipFile(path, "w") as z:
             for name in names:
-                z.writestr(name, "fictional fixture")
+                info = zipfile.ZipInfo("fixture")
+                # Force raw member spelling; Windows ZipInfo constructor normalizes backslashes.
+                info.filename = info.orig_filename = name
+                z.writestr(info, "fictional fixture")
         return path
 
     def test_payload_allowlist(self):
