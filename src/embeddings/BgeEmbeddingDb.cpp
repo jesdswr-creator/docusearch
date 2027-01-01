@@ -154,8 +154,8 @@ bool BgeEmbeddingDb::getEmbedding(int fileId, std::vector<float>& outEmbedding) 
     // v1.7.15: only CURRENT-algorithm embeddings are returned — a stale
     // vector is no different from no vector.
     const char* sql =
-        "SELECT embedding FROM BgeEmbeddings "
-        "WHERE file_id = ?1 AND status = 'completed' AND algo_version >= ?2;";
+        "SELECT b.embedding FROM BgeEmbeddings b JOIN Files f ON f.id=b.file_id "
+        "WHERE b.file_id = ?1 AND b.status = 'completed' AND b.algo_version >= ?2;";
 
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_int64(stmt, 1, fileId);
@@ -193,7 +193,7 @@ std::vector<SemanticHit> BgeEmbeddingDb::searchSimilar(
     const char* sql =
         "SELECT b.file_id, f.path, f.filename, b.embedding "
         "FROM BgeEmbeddings b "
-        "LEFT JOIN Files f ON b.file_id = f.id "
+        "INNER JOIN Files f ON b.file_id = f.id "
         "WHERE b.status = 'completed' AND b.algo_version >= ?1 "
         "AND (?2=0 OR NOT EXISTS (SELECT 1 FROM EmbeddingChunks c "
         "WHERE c.file_id=b.file_id AND c.algo_version>=?1 AND c.status='ready')) "
@@ -280,7 +280,7 @@ std::vector<SemanticHit> BgeEmbeddingDb::searchSimilarFiltered(
     QString sql = QString(
         "SELECT b.file_id, f.path, f.filename, b.embedding "
         "FROM BgeEmbeddings b "
-        "LEFT JOIN Files f ON b.file_id = f.id "
+        "INNER JOIN Files f ON b.file_id = f.id "
         "WHERE b.status = 'completed' AND b.algo_version >= ?1 AND b.file_id IN (");
     for (int i = 0; i < batchCount; ++i) {
         if (i > 0) sql += ",";
@@ -346,8 +346,8 @@ bool BgeEmbeddingDb::hasEmbedding(int fileId) {
     // re-embeds stale documents with the current algorithm.
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db,
-        "SELECT 1 FROM BgeEmbeddings "
-        "WHERE file_id = ?1 AND algo_version >= ?2 LIMIT 1;",
+        "SELECT 1 FROM BgeEmbeddings b JOIN Files f ON f.id=b.file_id "
+        "WHERE b.file_id = ?1 AND b.status='completed' AND length(b.embedding)=1536 AND b.algo_version >= ?2 LIMIT 1;",
         -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_int64(stmt, 1, fileId);
     sqlite3_bind_int(stmt, 2, kAlgoVersion);
@@ -374,10 +374,11 @@ BgeEmbeddingDb::Stats BgeEmbeddingDb::getStats() {
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db,
         "SELECT COUNT(*), "
-        "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END), "
-        "SUM(CASE WHEN status='failed'    THEN 1 ELSE 0 END) "
-        "FROM BgeEmbeddings;",
+        "SUM(CASE WHEN b.status='completed' AND length(b.embedding)=1536 AND b.algo_version>=?1 THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN b.status='failed' THEN 1 ELSE 0 END) "
+        "FROM BgeEmbeddings b JOIN Files f ON f.id=b.file_id;",
         -1, &stmt, nullptr) != SQLITE_OK) return s;
+    sqlite3_bind_int(stmt, 1, kAlgoVersion);
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         s.total     = sqlite3_column_int(stmt, 0);
         s.completed = sqlite3_column_int(stmt, 1);
@@ -444,8 +445,8 @@ bool BgeEmbeddingDb::hasChunks(int fileId) {
     // chunk vectors count as missing and get regenerated.
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db,
-        "SELECT 1 FROM EmbeddingChunks "
-        "WHERE file_id = ?1 AND algo_version >= ?2 LIMIT 1;",
+        "SELECT 1 FROM EmbeddingChunks c JOIN Files f ON f.id=c.file_id "
+        "WHERE c.file_id = ?1 AND c.status='ready' AND length(c.embedding)=1536 AND c.algo_version >= ?2 LIMIT 1;",
         -1, &stmt, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_int64(stmt, 1, fileId);
     sqlite3_bind_int(stmt, 2, kAlgoVersion);

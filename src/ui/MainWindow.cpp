@@ -1431,6 +1431,7 @@ void MainWindow::buildStatusBar() {
     extractionProgressBar_->setFixedWidth(120);
     extractionProgressBar_->setFixedHeight(6);
     extractionProgressBar_->setTextVisible(false);
+    extractionProgressBar_->setToolTip("Current text extraction or OCR batch only. The Extracted count shows current files with usable text.");
     extractionProgressBar_->setRange(0, 100);
     extractionProgressBar_->setValue(0);
     extractionProgressBar_->setVisible(false);
@@ -3029,11 +3030,16 @@ bool MainWindow::removeAndRebuildDatabase() {
     // These operations own independent writer handles or an explicit
     // manual OCR result. Fail closed rather than racing a slow disk walk,
     // backup, or a manual request. The dialog stays open for a retry.
-    if ((scanPipeline_ && scanPipeline_->hasOutstandingJobs()) ||
-        (duplicateScan_ && duplicateScan_->isRunning()) ||
-        autoBackupInFlight_ || ocrThisFileInFlight_.load())
-        return fail("A folder scan, duplicate scan, backup or manual OCR is still running. "
-                    "Wait for that operation to finish, then retry. The index was not changed.");
+    QStringList busyOperations;
+    if (scanPipeline_ && scanPipeline_->hasOutstandingJobs()) busyOperations << "folder scanning or index maintenance";
+    if (duplicateScan_ && duplicateScan_->isRunning()) busyOperations << "duplicate scanning";
+    if (autoBackupInFlight_) busyOperations << "backup";
+    if (ocrThisFileInFlight_.load()) busyOperations << "manual OCR";
+    if (!busyOperations.isEmpty())
+        return fail("Still running: " + busyOperations.join(", ") + ".\n"
+                    "Wait for these operations to finish without starting another refresh, "
+                    "then retry Remove Database. Stop Extracting only stops text extraction and OCR, "
+                    "not a folder scan. The index was not changed.");
 
     // UI-thread continuations cannot run while this method owns the
     // thread. Wait briefly for the dedicated inference/extraction pools
@@ -3577,8 +3583,8 @@ void MainWindow::updateIndexStats() {
                 indexedInfoLbl_->setToolTip(
                     QStringLiteral(
                         "Total indexed: %1\n"
-                        "Total extracted: %2\n"
-                        "Total embedded: %3\n\n"
+                        "Current files with extracted text: %2\n"
+                        "Current files with usable AI vectors: %3\n\n"
                         "Indexed = files searchable (content extracted or "
                         "metadata staged). Files tracked: %4 (skipped "
                         "formats and deleted files are not counted).\n"

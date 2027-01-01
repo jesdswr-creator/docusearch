@@ -298,7 +298,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
     const int sessionCap = m_firstRunMode ? m_firstRunSessionCap : 30;
     const int maxFilesThisSession = qMin(total, sessionCap);
     emit statusMessage(
-        QString("Extracting %1 of %2 files... (click Stop Extracting to cancel)")
+        QString("Text extraction: batch of %1; %2 files pending (click Stop Extracting to cancel)")
             .arg(maxFilesThisSession).arg(total));
 
     emit progressUpdated(0, maxFilesThisSession, true);

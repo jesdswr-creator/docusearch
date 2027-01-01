@@ -2,6 +2,15 @@ name: Docu-Search 1.8.0 MSIX packaging diagnostic (not release)
 
 on:
   workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: 'Successful strict Windows build run ID for this exact main commit'
+        required: true
+        type: string
+      portable_sha256:
+        description: 'Independently verified SHA-256 of the exact portable ZIP'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -23,14 +32,24 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git checkout --detach FETCH_HEAD
           if ($LASTEXITCODE -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong exact diagnostic source' }
-          $changes = @(git diff --name-only f9da2ae52febc91ec3813c8ccbcc4a88ff3ced54 HEAD)
-          if ($LASTEXITCODE -or $changes.Count -ne 2 -or ($changes | Where-Object { $_ -notin @('HELP.md','.github/workflows/msix-diagnostic.yml') })) { throw 'Runtime source changed; refuse diagnostic repack' }
+      - name: Verify the successful strict Windows build belongs to exact current main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          PORTABLE_SHA: ${{ inputs.portable_sha256 }}
+        run: |
+          if ($env:BUILD_RUN_ID -notmatch '^\d+$' -or $env:PORTABLE_SHA -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid run ID or portable hash' }
+          $run = gh api "repos/jesdswr-creator/docusearch/actions/runs/$env:BUILD_RUN_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -ne $env:GITHUB_SHA -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/build.yml') { throw 'Not the successful strict build of this exact main commit' }
+          "DIAG_PORTABLE_SHA=$env:PORTABLE_SHA" >> $env:GITHUB_ENV
+          Write-Host "Verified strict run $env:BUILD_RUN_ID for $env:GITHUB_SHA"
 
       - name: Download exact successful main portable artifact
         uses: actions/download-artifact@v4
         with:
           name: DocuSearch-1.8.0-RC-portable-test
-          run-id: 53123944487
+          run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
           repository: jesdswr-creator/docusearch
           path: input
@@ -86,17 +105,13 @@ jobs:
           spec=importlib.util.spec_from_file_location('pack',root/'scripts/make_store_msix.py')
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           stage=pathlib.Path(os.environ['DIAG_WORK'])/'stage'
-          p=root/'input/DocuSearch-1.8.0-RC-f9da2ae-portable-test.zip'
-          original=m.stage_payload(p,'59d19eb4bc1f2fc71e13bbef3b922aba6c3316772dc4e9d88479fa911beab86c',stage)
+          p=root/'input'/f"DocuSearch-1.8.0-RC-{os.environ['GITHUB_SHA'][:7]}-portable-test.zip"
+          original=m.stage_payload(p,os.environ['DIAG_PORTABLE_SHA'],stage)
           assert len(original)==38
-          # Only replace the bundled guide with the newly approved customer
-          # documentation. Keep and report exact runtime payload hashes.
-          old_help=original['HELP.md']
-          new_help=m.sha(root/'HELP.md')
-          (stage/'HELP.md').write_bytes((root/'HELP.md').read_bytes())
-          assert m.sha(stage/'HELP.md')==new_help
-          assert all(m.sha(stage/n)==h for n,h in original.items() if n!='HELP.md')
-          print('Guide-only replacement old SHA256:',old_help,'new SHA256:',new_help)
+          # The guide in the strict build must be the exact current guide.
+          assert original['HELP.md']==m.sha(root/'HELP.md')==m.sha(stage/'HELP.md')
+          assert all(m.sha(stage/n)==h for n,h in original.items())
+          print('Portable SHA256:',m.sha(p),'Guide SHA256:',original['HELP.md'])
           framework=pathlib.Path(os.environ['DIAG_FRAMEWORK'])
           version=m.framework_identity(pathlib.Path(os.environ['DIAG_SDK_MANIFEST']),framework)
           assert version=='14.0.33728.0'
@@ -180,7 +195,7 @@ jobs:
           New-Item -ItemType Directory 'diagnostic-artifact' | Out-Null
           Copy-Item -LiteralPath $candidate -Destination 'diagnostic-artifact'
           Get-FileHash $candidate -Algorithm SHA256 | Format-List | Out-File 'diagnostic-artifact/sha256.txt'
-          @('DIAGNOSTIC ONLY. NOT APPROVED FOR DISTRIBUTION OR STORE SUBMISSION.','Exact tested runtime from main f9da2ae, only bundled help updated; dependency official 14.0.33728.0 with DLL 14.40.33728.0 is older than app compiler 14.44.35207.','Strict production compatibility gate remains unchanged. Native package validation and diagnostic startup do not establish official supported compatibility.') | Set-Content 'diagnostic-artifact/README.txt'
+          @('DIAGNOSTIC ONLY. NOT APPROVED FOR DISTRIBUTION OR STORE SUBMISSION.','Exact tested runtime from current main commit (verified build run and SHA); dependency official 14.0.33728.0 with DLL 14.40.33728.0 is older than app compiler 14.44.35207.','Strict production compatibility gate remains unchanged. Native package validation and diagnostic startup do not establish official supported compatibility.') | Set-Content 'diagnostic-artifact/README.txt'
           "DIAG_CANDIDATE=$candidate" >> $env:GITHUB_ENV
 
       - name: Preserve unsigned diagnostic artifact only

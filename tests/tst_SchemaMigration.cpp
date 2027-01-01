@@ -270,6 +270,7 @@ private slots:
             sqlite3* raw = nullptr;
             QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
             QCOMPARE(sqlite3_exec(raw,
+                "CREATE TABLE Files(id INTEGER PRIMARY KEY); INSERT INTO Files VALUES(7);"
                 "CREATE TABLE BgeEmbeddings ("
                 "  file_id INTEGER PRIMARY KEY,"
                 "  embedding BLOB NOT NULL,"
@@ -299,6 +300,7 @@ private slots:
             sqlite3* raw = nullptr;
             QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &raw), SQLITE_OK);
             QCOMPARE(sqlite3_exec(raw,
+                "CREATE TABLE Files(id INTEGER PRIMARY KEY); INSERT INTO Files VALUES(7);"
                 "CREATE TABLE BgeEmbeddings ("
                 "  file_id INTEGER PRIMARY KEY,"
                 "  embedding BLOB NOT NULL,"

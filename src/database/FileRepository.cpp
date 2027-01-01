@@ -406,8 +406,8 @@ bool FileRepository::countExtractedAndEmbedded(qint64& extracted,
     bool any = false;
     sqlite3_stmt* s = nullptr;
     if (sqlite3_prepare_v2(raw,
-            "SELECT COUNT(*) FROM DocumentText "
-            "WHERE length(extracted_text) > 0;",
+            "SELECT COUNT(*) FROM DocumentText d JOIN Files f ON f.id=d.file_id "
+            "WHERE length(trim(d.extracted_text,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 0;",
             -1, &s, nullptr) == SQLITE_OK && s) {
         if (sqlite3_step(s) == SQLITE_ROW) {
             extracted = sqlite3_column_int64(s, 0);
@@ -422,11 +422,11 @@ bool FileRepository::countExtractedAndEmbedded(qint64& extracted,
     // coverage. The number climbs as the backfill re-embeds stale rows.
     if (sqlite3_prepare_v2(raw,
             "SELECT COUNT(DISTINCT file_id) FROM ("
-            "  SELECT file_id FROM BgeEmbeddings "
-            "   WHERE COALESCE(algo_version, 0) >= ?1 "
+            "  SELECT b.file_id FROM BgeEmbeddings b JOIN Files f ON f.id=b.file_id "
+            "   WHERE b.status='completed' AND length(b.embedding)=1536 AND COALESCE(b.algo_version, 0) >= ?1 "
             "  UNION "
-            "  SELECT file_id FROM EmbeddingChunks "
-            "   WHERE COALESCE(algo_version, 0) >= ?1);",
+            "  SELECT c.file_id FROM EmbeddingChunks c JOIN Files f ON f.id=c.file_id "
+            "   WHERE c.status='ready' AND length(c.embedding)=1536 AND COALESCE(c.algo_version, 0) >= ?1);",
             -1, &s, nullptr) == SQLITE_OK && s) {
         sqlite3_bind_int(s, 1, BgeEmbeddingDb::kAlgoVersion);
         if (sqlite3_step(s) == SQLITE_ROW) {

@@ -131,7 +131,7 @@ public:
             sqlite3* raw = db->raw();
             for (int i=0; i<fileIds.size(); ++i) {
                 const int fid=fileIds.at(i);
-                const float v[2] = {1.0f, 0.0f};
+                const float v[384] = {1.0f};
                 sqlite3_stmt* st = nullptr;
                 sqlite3_prepare_v2(raw,
                     "INSERT OR REPLACE INTO BgeEmbeddings "
@@ -793,6 +793,34 @@ private slots:
     // --------------------------------------------------------
     // 8. BACKFILL: drain, chain, complete (via the interface seam)
     // --------------------------------------------------------
+    void historicalOrphansDoNotRunBackfillOrExtraction() {
+        const auto live=seedFile("live.pdf","pdf",IS::kContentDone,OS::kNotNeeded);
+        const auto pending=seedFile("pending.pdf","pdf",IS::kMetadataOnly,OS::kPending);
+        const auto fossil=seedFile("historic.pdf","pdf",IS::kContentDone,OS::kNotNeeded);
+        seedDocumentText(live,"current readable text");
+        seedDocumentText(fossil,"historical text to preserve");
+        FakeEmbeddingService fake; fake.db=db_.get();
+        fake.embedDocumentsBatch({int(fossil)},{"historical text"});
+        fake.batches.clear();
+        QVERIFY(db_->exec(QString("UPDATE DocumentText SET updated_at=9999999999 WHERE file_id=%1").arg(fossil)));
+        QVERIFY(db_->exec("PRAGMA foreign_keys=OFF"));
+        QVERIFY(db_->exec(QString("DELETE FROM Files WHERE id=%1").arg(fossil)));
+        QVERIFY(db_->exec("PRAGMA foreign_keys=ON"));
+        EmbeddingController em; em.setDatabase(db_.get()); em.attachService(&fake);
+        QCOMPARE(em.countMissingEmbeddings(),qint64(1));
+        em.ensureBackfill();
+        QCOMPARE(fake.batches.size(),1);
+        QCOMPARE(fake.batches[0].fileIds,QVector<int>{int(live)});
+        QCOMPARE(em.countMissingEmbeddings(),qint64(0));
+        const auto todo=ExtractionController::gatherTodoItems(db_->raw());
+        QCOMPARE(todo.text.size(),1); QCOMPARE(todo.text[0].fileId,pending);
+        sqlite3_stmt* st=nullptr;
+        QCOMPARE(sqlite3_prepare_v2(db_->raw(),"SELECT COUNT(*) FROM BgeEmbeddings WHERE file_id=?1",-1,&st,nullptr),SQLITE_OK);
+        sqlite3_bind_int64(st,1,fossil); QCOMPARE(sqlite3_step(st),SQLITE_ROW);
+        QCOMPARE(sqlite3_column_int(st,0),1); sqlite3_finalize(st);
+        QVERIFY(documentTextEquals(fossil,"historical text to preserve"));
+    }
+
     void backfillDrainsBacklog() {
         const qint64 f1 = seedFile("g1.pdf", "pdf", IS::kContentDone, OS::kNotNeeded);
         const qint64 f2 = seedFile("g2.pdf", "pdf", IS::kContentDone, OS::kNotNeeded);

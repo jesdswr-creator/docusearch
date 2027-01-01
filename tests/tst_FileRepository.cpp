@@ -84,6 +84,58 @@ private:
 
 private slots:
 
+    void historicalOrphansAreNotCurrentCountsOrSemanticHits() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Database db;
+        QVERIFY(db.open(dir.filePath("historical.db"))); QVERIFY(Schema::initialize(db));
+        FileRepository repo(db); using DocuSearch::BgeEmbeddingDb;
+        const auto live = repo.upsertFile(makeRecord("D:/live.pdf","usable text"));
+        const auto pending = repo.upsertFile(makeRecord("D:/pending.pdf"));
+        const auto empty = repo.upsertFile(makeRecord("D:/empty.pdf"));
+        QVERIFY(live>0 && pending>0 && empty>0);
+        QVERIFY(repo.updateContent(live,"usable text","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));
+        QVERIFY(repo.updateContent(empty," \n\t","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));
+        BgeEmbeddingDb vectors(db.path()); QVERIFY(vectors.open());
+        std::vector<float> query(384,0.0f), orthogonal(384,0.0f);
+        query[0]=1.0f; orthogonal[1]=1.0f;
+        QVERIFY(vectors.storeEmbedding(int(live),orthogonal));
+        QVERIFY(vectors.storeChunks(int(live),{{0,0,10,orthogonal}}));
+        const auto fossil = repo.upsertFile(makeRecord("D:/historic.pdf","historical text"));
+        QVERIFY(fossil>0);
+        QVERIFY(repo.updateContent(fossil,"historical text","native",IndexingStatus::kContentDone,OcrStatus::kNotNeeded));
+        QVERIFY(vectors.storeEmbedding(int(fossil),query));
+        QVERIFY(vectors.storeChunks(int(fossil),{{0,0,10,query}}));
+        // Model a pre-fix index that removed Files using foreign keys OFF.
+        QVERIFY(db.exec("PRAGMA foreign_keys=OFF"));
+        QVERIFY(db.exec(QString("DELETE FROM Files WHERE id=%1; DELETE FROM SearchIndex WHERE file_id=%1").arg(fossil)));
+        QVERIFY(db.exec("PRAGMA foreign_keys=ON"));
+        auto rows=[&](const QString& table) {
+            sqlite3_stmt* st=nullptr; int n=-1;
+            const auto sql=QString("SELECT COUNT(*) FROM %1 WHERE file_id=%2").arg(table).arg(fossil).toUtf8();
+            if(sqlite3_prepare_v2(db.raw(),sql.constData(),-1,&st,nullptr)==SQLITE_OK && sqlite3_step(st)==SQLITE_ROW)
+                n=sqlite3_column_int(st,0);
+            sqlite3_finalize(st); return n;
+        };
+        for(const auto& table : {QString("DocumentText"),QString("BgeEmbeddings"),QString("EmbeddingChunks")})
+            QCOMPARE(rows(table),1);
+        qint64 extracted=-1,embedded=-1;
+        QVERIFY(repo.countExtractedAndEmbedded(extracted,embedded));
+        QCOMPARE(extracted,qint64(1)); QCOMPARE(embedded,qint64(1));
+        QCOMPARE(vectors.getStats().total,1); QCOMPARE(vectors.getStats().completed,1);
+        QVERIFY(vectors.hasEmbedding(int(live))); QVERIFY(vectors.hasChunks(int(live)));
+        QVERIFY(!vectors.hasEmbedding(int(fossil))); QVERIFY(!vectors.hasChunks(int(fossil)));
+        std::vector<float> result; QVERIFY(!vectors.getEmbedding(int(fossil),result));
+        QVERIFY(vectors.getEmbedding(int(live),result));
+        QVERIFY(vectors.searchSimilar(query,1,0.5f).empty());
+        QCOMPARE(vectors.lastBestSimilarity(),0.0f);
+        QVERIFY(vectors.searchSimilarFiltered(query,{int(fossil),int(live)},1,0.5f).empty());
+        QVERIFY(vectors.searchSimilarChunks(query,{int(fossil),int(live)},1,0.5f).empty());
+        QVERIFY(vectors.searchSimilarChunksAll(query,1,0.5f).empty());
+        auto hits=vectors.searchSimilar(orthogonal,1,0.5f);
+        QCOMPARE(hits.size(),size_t(1)); QCOMPARE(hits[0].fileId,int(live));
+        for(const auto& table : {QString("DocumentText"),QString("BgeEmbeddings"),QString("EmbeddingChunks")})
+            QCOMPARE(rows(table),1);
+    }
+
     void chunkReplacementNeverLosesCommittedChunksOnFailure() {
         QTemporaryDir dir;QVERIFY(dir.isValid());Database db;QVERIFY(db.open(dir.filePath("chunk.db")));QVERIFY(Schema::initialize(db));FileRepository repo(db);
         const auto id=repo.upsertFile(makeRecord("D:/chunk.pdf","body"));QVERIFY(id>0);

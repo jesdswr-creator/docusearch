@@ -23,7 +23,10 @@ The first welcome message explains these three stages:
 | **File-name search — works as files appear** | Find names without waiting for every document to be read. |
 | **Extraction + OCR + AI — takes time** | Docu-Search extracts text, attempts OCR on scans/images and builds local AI embeddings when available and enabled. |
 
-The **Extracted** and **Embedded** counts show progress. You can continue
+**Extracted** counts current indexed files with readable text; **Embedded**
+counts current files with usable AI vectors. The lower status describes the
+current processing batch and pending files, not a second extraction of
+completed files. You can continue
 using your computer while background work runs. Allow processing to finish
 for the fullest search coverage. Closing Docu-Search saves the index;
 background work resumes when you reopen it.
@@ -170,7 +173,10 @@ indexing progress, OCR/AI activity and system-resource information.
 - **Vacuum Database (compact)** compacts the index.
 - **Remove Database (Reset)...** clears the index and its saved searches,
   tags, notes and derived search data, while leaving preferences and original
-  files on disk. The configured folders are re-scanned. Back up first.
+  files on disk. The configured folders are re-scanned. Back up first. If a
+folder scan, duplicate scan, backup or manual OCR is still running, wait for
+that operation to finish before retrying Reset. Stop Extracting stops text
+extraction/OCR, not the folder scan. A refused reset leaves the index unchanged.
 
 ## 6. OCR, performance and privacy
 
