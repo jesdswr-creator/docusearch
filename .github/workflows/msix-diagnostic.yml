@@ -11,6 +11,14 @@ on:
         description: 'Independently verified SHA-256 of the exact portable ZIP'
         required: true
         type: string
+      candidate_run_id:
+        description: 'Optional successful diagnostic run containing previously validated unsigned MSIX'
+        required: false
+        type: string
+      candidate_sha256:
+        description: 'Exact SHA-256 of that existing unsigned MSIX; no regeneration'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -28,7 +36,7 @@ jobs:
           git init .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git remote add origin https://github.com/jesdswr-creator/docusearch.git
-          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=2 origin $env:GITHUB_SHA
+          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=8 origin $env:GITHUB_SHA
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           git checkout --detach FETCH_HEAD
           if ($LASTEXITCODE -or (git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong exact diagnostic source' }
@@ -65,6 +73,33 @@ jobs:
           github-token: ${{ github.token }}
           repository: jesdswr-creator/docusearch
           path: input
+
+      - name: Verify exact previous candidate provenance, if requested
+        if: inputs.candidate_run_id != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha256 }}
+        run: |
+          if ($env:CANDIDATE_RUN -notmatch '^\d+$' -or $env:CANDIDATE_SHA -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid candidate provenance' }
+          $run = gh api "repos/jesdswr-creator/docusearch/actions/runs/$env:CANDIDATE_RUN" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/msix-diagnostic.yml') { throw 'Candidate diagnostic run not successful' }
+          git merge-base --is-ancestor $run.head_sha $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Candidate source is not an ancestor' }
+          $changes = @(git diff --name-only $run.head_sha $env:GITHUB_SHA)
+          if ($LASTEXITCODE -or ($changes | Where-Object { $_ -ne '.github/workflows/msix-diagnostic.yml' })) { throw 'Candidate manifest or runtime changed after diagnostic' }
+          "DIAG_PREEXISTING_SHA=$env:CANDIDATE_SHA" >> $env:GITHUB_ENV
+
+      - name: Download exact previous unsigned candidate
+        if: inputs.candidate_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: DIAGNOSTIC-ONLY-DocuSearch-MSIX-NOT-FOR-STORE
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          repository: jesdswr-creator/docusearch
+          path: prior-diagnostic
 
       - name: Python for source validation
         uses: actions/setup-python@v5
@@ -186,8 +221,15 @@ jobs:
         run: |
           $stage = Join-Path $env:DIAG_WORK 'stage'
           $candidate = Join-Path $env:DIAG_WORK 'DIAGNOSTIC-ONLY-DocuSearch-1.8.0-x64.msix'
-          & $env:DIAG_MAKEAPPX pack /d $stage /p $candidate
-          if ($LASTEXITCODE) { throw 'Strict MakeAppx pack failed; no fallback' }
+          if ($env:DIAG_PREEXISTING_SHA) {
+            $prior = 'prior-diagnostic/DIAGNOSTIC-ONLY-DocuSearch-1.8.0-x64.msix'
+            if ((Get-FileHash $prior -Algorithm SHA256).Hash -ne $env:DIAG_PREEXISTING_SHA) { throw 'Previously validated unsigned candidate hash mismatch' }
+            Copy-Item -LiteralPath $prior -Destination $candidate
+            Write-Host "Testing exact previous unsigned candidate: $env:DIAG_PREEXISTING_SHA"
+          } else {
+            & $env:DIAG_MAKEAPPX pack /d $stage /p $candidate
+            if ($LASTEXITCODE) { throw 'Strict MakeAppx pack failed; no fallback' }
+          }
           & $env:DIAG_MAKEAPPX unpack /p $candidate /d "$env:DIAG_WORK\unpacked"
           if ($LASTEXITCODE) { throw 'Strict MakeAppx unpack failed' }
           @'
@@ -290,7 +332,42 @@ jobs:
             $modules | ForEach-Object { Write-Host "$($_.ModuleName) from $($_.FileName)" }
             if (($modules | Where-Object { $_.FileName -notmatch 'Microsoft\.VCLibs\.140\.00\.UWPDesktop_14\.0\.33728\.0_x64' }).Count -gt 0 -or $modules.Count -ne 5) { throw 'Exact framework module use not confirmed; machine-wide runtime may mask compatibility' }
             Write-Host 'Packaged app responds with exact Store package identity and five modules from exact SDK framework.'
-            Write-Host 'DIAGNOSTIC startup only; official version compatibility and full clean-machine functional tests still required.'
+            # Bound deeper readiness to 45s; only inspect this newly installed
+            # application's own logs on the disposable runner. No customer data.
+            $packageData = Join-Path $env:LOCALAPPDATA ("Packages\" + $installed.PackageFamilyName)
+            $logRoots = @(
+              (Join-Path $packageData 'LocalCache\Roaming\DocuSearch\DocuSearch\logs'),
+              (Join-Path $packageData 'LocalCache\Roaming\DocuSearch\logs'),
+              (Join-Path $packageData 'LocalState\DocuSearch\DocuSearch\logs'),
+              (Join-Path $packageData 'LocalState\logs'),
+              (Join-Path $env:APPDATA 'DocuSearch\DocuSearch\logs'),
+              (Join-Path $env:APPDATA 'DocuSearch\logs')
+            )
+            $markers = @('Wiring audit: OK','Tokenizer vocabulary loaded from:','BGE engine initialized.','BGE service ready:','Windows.Media.Ocr helper present')
+            $found = @()
+            for ($i=0;$i -lt 45;$i++) {
+              $p.Refresh()
+              if ($p.HasExited) { throw 'Packaged application exited during AI readiness' }
+              $logText = ''
+              foreach ($root in $logRoots) {
+                if (Test-Path $root) {
+                  foreach ($log in @(Get-ChildItem -LiteralPath $root -Filter 'docusearch_*.log' -File | Where-Object {$_.LastWriteTime -ge $p.StartTime.AddSeconds(-5)})) {
+                    $logText += (Get-Content -LiteralPath $log.FullName -Raw -ErrorAction SilentlyContinue)
+                  }
+                }
+              }
+              $found = @($markers | Where-Object {$logText.Contains($_)})
+              if ($found.Count -eq $markers.Count) { break }
+              Start-Sleep -Seconds 1
+            }
+            $found | ForEach-Object { Write-Host "Packaged readiness marker: $_" }
+            if ($found.Count -ne $markers.Count) { throw ('Packaged subsystem readiness not established: ' + (($markers | Where-Object{$_ -notin $found}) -join ', ')) }
+            $onnx = @($p.Modules | Where-Object {$_.ModuleName -ieq 'onnxruntime.dll'})
+            if ($onnx.Count -ne 1 -or $onnx[0].FileName -ne (Join-Path $installed.InstallLocation 'onnxruntime.dll')) { throw 'Bundled ONNX module not confirmed' }
+            Write-Host "Actual bundled ONNX module: $($onnx[0].FileName)"
+            Write-Host 'Packaged main wiring, model/tokenizer, AI service and OCR helper availability established; OCR processing itself tested in native suites, not this package diagnostic.'
+            Write-Host 'WACK not claimed: Microsoft documents supported Windows 11 client test prerequisites; this is Windows Server.'
+            Write-Host 'DIAGNOSTIC readiness only; official version compatibility and full clean-machine functional tests still required.'
           } finally {
             if ($p -and !$p.HasExited) {
               $null=$p.CloseMainWindow()
