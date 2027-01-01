@@ -76,13 +76,15 @@ private slots:
     void snippetAround_findsMatch() {
         const QString text = "The quick brown fox jumps over the lazy dog.";
         const QString snip = snippetAround(text, "brown", 5, 5);
-        QVERIFY(snip.contains("brown"));
-        QVERIFY(snip.startsWith("…"));   // 5 chars before
+        const QString ellipsis(QChar(0x2026));
+        QCOMPARE(snip, ellipsis + QStringLiteral("uick brown fox ") + ellipsis);
     }
     void snippetAround_noMatch_returnsHead() {
         const QString text = "Hello world.";
         const QString snip = snippetAround(text, "missing", 5, 5);
-        QVERIFY(!snip.isEmpty());
+        QCOMPARE(snip, QStringLiteral("Hello worl") + QChar(0x2026));
+        QCOMPARE(snippetAround("abc", "missing", 5, 5), QString("abc"));
+        QCOMPARE(snippetAround("abc", "ab", 5, 5), QString("abc"));
     }
     void snippetAround_emptyText() {
         QVERIFY(snippetAround("", "x").isEmpty());

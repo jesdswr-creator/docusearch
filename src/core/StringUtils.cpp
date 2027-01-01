@@ -41,17 +41,18 @@ QString toLowerAscii(const QString& s) {
 QString snippetAround(const QString& text, const QString& match,
                       int before, int after) {
     if (text.isEmpty()) return {};
+    const QString ellipsis(QChar(0x2026));
     const int idx = text.indexOf(match, 0, Qt::CaseInsensitive);
     if (idx < 0) {
         // No match found, return the head.
         return text.left(std::min<int>(text.size(), before + after)) +
-               (text.size() > before + after ? "..." : "");
+               (text.size() > before + after ? ellipsis : QString());
     }
     int start = std::max(0, idx - before);
     int end   = std::min<int>(text.size(), idx + match.size() + after);
     QString snippet = text.mid(start, end - start);
-    if (start > 0)     snippet.prepend("...");
-    if (end < text.size()) snippet.append("...");
+    if (start > 0)     snippet.prepend(ellipsis);
+    if (end < text.size()) snippet.append(ellipsis);
     return snippet;
 }
 

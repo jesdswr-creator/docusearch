@@ -1,200 +1,138 @@
-// ============================================================
-// tst_FtsTokenizer.cpp - Test FTS5 tokenizer behavior
-// ============================================================
-//
-// Verifies the FTS5 tokenizer config:
-//   tokenize = 'unicode61 remove_diacritics 2'
-//
-// Tests:
-//   1. Unicode case folding (Hello == hello == HELLO)
-//   2. Diacritic removal (café == cafe, naïve == naive)
-//   3. Phrase matching with quotes
-//   4. Boolean operators (AND, OR, NOT)
-//   5. CJK content (Chinese/Japanese/Korean) — these don't have
-//      case/diacritics but should still be searchable.
-//   6. Numbers and special characters
-//
-// These are integration tests against a real SQLite FTS5 index.
-// ============================================================
-
+// Integration tests against the same raw SQLite library that the app
+// links, not Qt's separately built QSQLITE driver. unicode61 is a legacy
+// tokenizer contract; fresh production databases use trigram.
 #include <QtTest/QtTest>
-#include <QSqlDatabase>
-#include <QSqlQuery>
-#include <QSqlError>
 #include <QString>
+#include <sqlite3.h>
+#include <memory>
+#include "../src/database/Database.h"
+#include "../src/database/Schema.h"
 
 class TestFtsTokenizer : public QObject {
     Q_OBJECT
-
 private:
-    QSqlDatabase db;
+    sqlite3* db = nullptr;
 
-    bool exec(const QString& sql) {
-        QSqlQuery q(db);
-        if (!q.exec(sql)) {
-            qWarning() << "SQL failed:" << q.lastError().text() << "\nSQL:" << sql;
-            return false;
-        }
-        return true;
+    static bool exec(sqlite3* handle, const QString& sql) {
+        char* error = nullptr;
+        const int rc = sqlite3_exec(handle, sql.toUtf8().constData(),
+                                    nullptr, nullptr, &error);
+        if (rc != SQLITE_OK)
+            qWarning() << "SQL failed:" << (error ? error : sqlite3_errmsg(handle))
+                       << "\nSQL:" << sql;
+        sqlite3_free(error);
+        return rc == SQLITE_OK;
     }
+
+    static void expectIds(sqlite3* handle, const QString& match,
+                          const QList<qint64>& expected) {
+        sqlite3_stmt* raw = nullptr;
+        const int prepared = sqlite3_prepare_v2(handle,
+            "SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH ? ORDER BY file_id;",
+            -1,&raw,nullptr);
+        std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)> stmt(raw,&sqlite3_finalize);
+        QVERIFY2(prepared == SQLITE_OK, sqlite3_errmsg(handle));
+        const auto query = match.toUtf8();
+        QCOMPARE(sqlite3_bind_text(stmt.get(),1,query.constData(),
+                                  static_cast<int>(query.size()),SQLITE_TRANSIENT),SQLITE_OK);
+        QList<qint64> ids;
+        int rc;
+        while ((rc=sqlite3_step(stmt.get())) == SQLITE_ROW)
+            ids.append(sqlite3_column_int64(stmt.get(),0));
+        QVERIFY2(rc == SQLITE_DONE,sqlite3_errmsg(handle));
+        QCOMPARE(ids,expected);
+    }
+
+    bool insert(const QString& sql) { return exec(db,sql); }
 
 private slots:
     void initTestCase() {
-        db = QSqlDatabase::addDatabase("QSQLITE");
-        db.setDatabaseName(":memory:");
-        QVERIFY(db.open());
-
-        // Create the same FTS5 table as Schema.cpp uses.
-        QVERIFY(exec("CREATE VIRTUAL TABLE SearchIndex USING fts5("
-                     "  filename, "
-                     "  content, "
-                     "  path UNINDEXED, "
-                     "  extension UNINDEXED, "
-                     "  file_id UNINDEXED, "
-                     "  tokenize = 'unicode61 remove_diacritics 2'"
-                     ");"));
+        QCOMPARE(sqlite3_open(":memory:",&db),SQLITE_OK);
+        QVERIFY(exec(db,"CREATE VIRTUAL TABLE SearchIndex USING fts5("
+                     "filename, content, path UNINDEXED, extension UNINDEXED, "
+                     "file_id UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');"));
     }
-
+    void init() {
+        // Isolate each fixture: the case-insensitivity sample also
+        // contains "quick brown", so leaving it in the table made the
+        // subsequent phrase test compare the wrong file id.
+        QVERIFY(exec(db,"DELETE FROM SearchIndex;"));
+    }
     void cleanupTestCase() {
-        db.close();
+        if (db) sqlite3_close(db);
+        db=nullptr;
     }
 
-    // ── 1. Basic insert + match ─────────────────────────────
     void testBasicMatch() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('doc.pdf', 'Hello world from DocuSearch', '/x/doc.pdf', 'pdf', 1);"));
-
-        QSqlQuery q(db);
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'hello';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 1LL);
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('doc.pdf','Hello world from DocuSearch','/x/doc.pdf','pdf',1);"));
+        expectIds(db,"hello",{1});
     }
-
-    // ── 2. Case insensitivity ───────────────────────────────
     void testCaseInsensitive() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('a.txt', 'The Quick Brown FOX', '/x/a.txt', 'txt', 2);"));
-
-        QSqlQuery q(db);
-        // All of these should match.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'quick';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 2LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'QUICK';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 2LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'Fox';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 2LL);
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('a.txt','The Quick Brown FOX','/x/a.txt','txt',2);"));
+        expectIds(db,"quick",{2}); expectIds(db,"QUICK",{2}); expectIds(db,"Fox",{2});
     }
-
-    // ── 3. Diacritic removal (remove_diacritics 2) ──────────
     void testDiacriticRemoval() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('b.txt', 'café résumé naïve façade', '/x/b.txt', 'txt', 3);"));
-
-        QSqlQuery q(db);
-        // Search WITHOUT diacritics should match content WITH diacritics.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'cafe';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 3LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'resume';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 3LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'naive';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 3LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'facade';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 3LL);
+        QVERIFY(insert(QString::fromUtf8("INSERT INTO SearchIndex VALUES "
+                       "('b.txt','café résumé naïve façade','/x/b.txt','txt',3);")));
+        expectIds(db,"cafe",{3}); expectIds(db,"resume",{3});
+        expectIds(db,"naive",{3}); expectIds(db,"facade",{3});
     }
-
-    // ── 4. Phrase queries ───────────────────────────────────
     void testPhraseQuery() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('c.txt', 'The quick brown fox jumps', '/x/c.txt', 'txt', 4);"));
-
-        QSqlQuery q(db);
-        // Phrase query: "quick brown" should match adjacent words.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH '\"quick brown\"';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 4LL);
-
-        // Reversed order should NOT match.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH '\"brown quick\"';"));
-        QVERIFY(!q.next());  // no match
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('c.txt','The quick brown fox jumps','/x/c.txt','txt',4);"));
+        expectIds(db,"\"quick brown\"",{4}); expectIds(db,"\"brown quick\"",{});
+        // A second matching row is valid, not an arbitrary first hit.
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('d.txt','A quick brown horse','/x/d.txt','txt',9);"));
+        expectIds(db,"\"quick brown\"",{4,9});
     }
-
-    // ── 5. Boolean operators ────────────────────────────────
     void testBooleanOperators() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('d.txt', 'apple banana cherry', '/x/d.txt', 'txt', 5);"));
-
-        QSqlQuery q(db);
-        // AND (implicit)
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'apple banana';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 5LL);
-
-        // OR
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'apple OR grape';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 5LL);
-
-        // NOT
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'apple NOT grape';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 5LL);
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('d.txt','apple banana cherry','/x/d.txt','txt',5);"));
+        expectIds(db,"apple banana",{5}); expectIds(db,"apple OR grape",{5});
+        expectIds(db,"apple NOT grape",{5}); expectIds(db,"apple NOT banana",{});
     }
-
-    // ── 6. Numbers and special characters ───────────────────
     void testNumbersAndSpecial() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('e.txt', 'Invoice 2024-01-15 amount $1,234.56', '/x/e.txt', 'txt', 6);"));
-
-        QSqlQuery q(db);
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH '2024';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 6LL);
-
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'invoice';"));
-        QVERIFY(q.next());
-        QCOMPARE(q.value(0).toLongLong(), 6LL);
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('e.txt','Invoice 2024-01-15 amount $1,234.56','/x/e.txt','txt',6);"));
+        expectIds(db,"2024",{6}); expectIds(db,"invoice",{6});
     }
-
-    // ── 7. CJK content (no case/diacritics, but should still work) ─
     void testCjkContent() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('f.txt', '你好世界 北京 上海', '/x/f.txt', 'txt', 7);"));
-
-        QSqlQuery q(db);
-        // Note: unicode61 tokenizer does NOT split CJK on word boundaries.
-        // Searching for individual characters or short substrings may not
-        // behave like Latin text. This test documents the actual behavior:
-        // the full text "你好世界" is one token, so we search for it as-is.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH '北京';"));
-        if (q.next()) {
-            QCOMPARE(q.value(0).toLongLong(), 7LL);
-        }
-        // If no match, that's expected — unicode61 has no CJK segmentation.
-        // Users needing CJK word segmentation should configure a custom
-        // tokenizer (e.g., SimpleTokenizer from sqlite-fts5-trigram).
+        QVERIFY(insert(QString::fromUtf8("INSERT INTO SearchIndex VALUES "
+                       "('f.txt','你好世界 北京 上海','/x/f.txt','txt',7);")));
+        // Separately spaced CJK token is searchable; no within-token
+        // segmentation. Assert the real contract, don't accept either.
+        expectIds(db,QString::fromUtf8("北京"),{7});
+        expectIds(db,QString::fromUtf8("你好"),{});
     }
-
-    // ── 8. Empty / whitespace edge cases ────────────────────
     void testEmptyAndWhitespace() {
-        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
-                     "VALUES ('g.txt', '   ', '/x/g.txt', 'txt', 8);"));
-
-        QSqlQuery q(db);
-        // Searching for empty string should not crash.
-        QVERIFY(q.exec("SELECT file_id FROM SearchIndex WHERE SearchIndex MATCH 'nonexistent';"));
-        QVERIFY(!q.next());
+        QVERIFY(insert("INSERT INTO SearchIndex VALUES "
+                       "('g.txt','   ','/x/g.txt','txt',8);"));
+        expectIds(db,"nonexistent",{});
+    }
+    void testFreshProductionTrigramSchema() {
+        // Create the actual application schema using its Database and
+        // Schema sources linked by this test's existing TEST_SOURCES.
+        DocuSearch::Database actual;
+        QString error;
+        QVERIFY2(actual.open(":memory:",&error),qPrintable(error));
+        QVERIFY(DocuSearch::Schema::initialize(actual));
+        auto* handle = actual.raw();
+        QVERIFY(exec(handle,QString::fromUtf8("INSERT INTO SearchIndex VALUES "
+                     "('p.pdf','The Quick Brown FOX 你好世界 北京 上海 café résumé','/x/p.pdf','pdf',11);")));
+        QVERIFY(exec(handle,"INSERT INTO SearchIndex VALUES "
+                     "('q.pdf','The slow blue fox','/x/q.pdf','pdf',12);"));
+        expectIds(handle,"QUICK",{11}); expectIds(handle,"fox",{11,12});
+        expectIds(handle,"\"quick brown\"",{11}); expectIds(handle,"\"brown quick\"",{});
+        // Unicode61's diacritic and CJK expectations aren't identical
+        // to trigram. Pin current SQLite MATCH behavior of the fresh
+        // schema (not app fallback or query-parser behavior).
+        expectIds(handle,QString::fromUtf8("好世界"),{11});
+        expectIds(handle,QString::fromUtf8("北京"),{});
+        expectIds(handle,QString::fromUtf8("café"),{11});
+        expectIds(handle,"cafe",{});
     }
 };
 

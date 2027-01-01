@@ -223,11 +223,19 @@ bool looksLikeGarbage(const QString& text, QString* reason) {
     if (letterDominant) {
         // ---- gate B evidence 1: common-word rate ----
         const QSet<QString> common = commonWords();
-        int hits = 0;
+        int hits = 0, meaningfulTokens = 0;
         for (const QString& t : tokens) {
+            // A single extracted letter is not reliable evidence of a
+            // readable word (e.g. legacy-font junk "O;" accidentally
+            // matches the Portuguese article "o"). Align with
+            // assessOcrText's >=2-letter tokens, and require the same
+            // minimum amount of actual word evidence before Gate B.
+            if (t.size() < 2) continue;
+            ++meaningfulTokens;
             if (common.contains(t.toLower())) ++hits;
         }
-        const double commonRate = double(hits) / double(tokens.size());
+        if (meaningfulTokens < kMinTokens) return false;
+        const double commonRate = double(hits) / double(meaningfulTokens);
 
         // ---- gate B evidence 2: vowel-less ratio (words >= 4 letters) ----
         int longWords = 0, vowelless = 0;

@@ -58,14 +58,38 @@ private slots:
 
     void garbage_longLegacyFontSample_flagged() {
         // Legacy-font layout text (e.g. Kruti-Dev-style Devanagari
-        // typeset in an ASCII legacy font): plenty of tokens, zero
-        // common words, mostly vowel-less runs.
+        // typeset in an ASCII legacy font): 48 letter runs, but the
+        // single "O" falsely matched Portuguese "o". Among the 40
+        // two-or-more-letter runs there are zero common words, and
+        // 57% of the long runs are vowel-less.
         const QString s = "dqN O;atu vkSj fQj Hkh lqcg dk;e gksrs gSaA "
                           "blesa x, HykV dk iky/k Hkh gksrk gSA lqcg dk "
                           "vkSj Hkh fQj Hkh x, HykV iky/k gksrs gSaA "
                           "dqN vkSj lqcg fQj dk;e gksrs gSaA blesa HykV "
                           "vkSj iky/k Hkh gksrs gSaA";
         QVERIFY(looksLikeGarbage(s));
+    }
+
+    void clean_englishAndPortugueseSingleLetterWords_pass() {
+        // Single-letter articles/pronouns are entirely legitimate;
+        // other words still supply readable-language evidence.
+        const QString english = "I read a report and I wrote a reply to the "
+            "office about the documents that were attached. I have a clear "
+            "understanding of the work and the report is ready for review.";
+        const QString portuguese = QString::fromUtf8(
+            "O documento foi entregue e a equipe recebeu o relatório. "
+            "A informação está disponível para todos os membros da equipe "
+            "e o processo de revisão será concluído amanhã. O relatório contém os dados necessários para a análise da equipe.");
+        QVERIFY(!looksLikeGarbage(english));
+        QVERIFY(!looksLikeGarbage(portuguese));
+    }
+
+    void scope_singleLettersDoNotInflateWordEvidence() {
+        // Less than 25 meaningful words remains conservatively out of
+        // Gate B's scope even when many isolated letters are present.
+        QString text = QStringLiteral("qwxz ").repeated(24);
+        text += QStringLiteral("a I o ").repeated(20);
+        QVERIFY(!looksLikeGarbage(text));
     }
 
     // ---- v1.7.16: garbage: scanner-embedded fragment soup (gate C) ----
