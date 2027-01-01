@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: 'Successful strict Windows build run ID for this exact main commit'
+        description: 'Successful strict Windows build run ID for current main or unchanged-runtime parent'
         required: true
         type: string
       portable_sha256:
@@ -41,9 +41,21 @@ jobs:
         run: |
           if ($env:BUILD_RUN_ID -notmatch '^\d+$' -or $env:PORTABLE_SHA -notmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid run ID or portable hash' }
           $run = gh api "repos/jesdswr-creator/docusearch/actions/runs/$env:BUILD_RUN_ID" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $run.head_sha -ne $env:GITHUB_SHA -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/build.yml') { throw 'Not the successful strict build of this exact main commit' }
+          if ($LASTEXITCODE -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success' -or $run.path -ne '.github/workflows/build.yml') { throw 'Not the successful strict build of this exact main commit' }
+          $runtimeHead = $run.head_sha
+          if ($runtimeHead -notmatch '^[a-f0-9]{40}$') { throw 'Invalid build provenance' }
+          if ($runtimeHead -ne $env:GITHUB_SHA) {
+            # Packaging-only corrections may reuse a previously tested exact
+            # binary, but ONLY if every changed path is explicitly allowed.
+            git merge-base --is-ancestor $runtimeHead $env:GITHUB_SHA
+            if ($LASTEXITCODE) { throw 'Runtime artifact is not from an ancestor' }
+            $changes = @(git diff --name-only $runtimeHead $env:GITHUB_SHA)
+            if ($LASTEXITCODE -or !$changes.Count -or ($changes | Where-Object { $_ -notin @('installer/AppxManifest.xml','scripts/make_store_msix.py','tests/tst_StorePackaging.py','.github/workflows/msix-diagnostic.yml') })) { throw 'Runtime changes after strict test: require a new artifact' }
+            Write-Host "Verified packaging-only delta from runtime commit: $($changes -join ', ')"
+          }
+          "DIAG_RUNTIME_SHA=$runtimeHead" >> $env:GITHUB_ENV
           "DIAG_PORTABLE_SHA=$env:PORTABLE_SHA" >> $env:GITHUB_ENV
-          Write-Host "Verified strict run $env:BUILD_RUN_ID for $env:GITHUB_SHA"
+          Write-Host "Verified strict run $env:BUILD_RUN_ID for runtime $runtimeHead; packaging $env:GITHUB_SHA"
 
       - name: Download exact successful main portable artifact
         uses: actions/download-artifact@v4
@@ -105,7 +117,7 @@ jobs:
           spec=importlib.util.spec_from_file_location('pack',root/'scripts/make_store_msix.py')
           m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
           stage=pathlib.Path(os.environ['DIAG_WORK'])/'stage'
-          p=root/'input'/f"DocuSearch-1.8.0-RC-{os.environ['GITHUB_SHA'][:7]}-portable-test.zip"
+          p=root/'input'/f"DocuSearch-1.8.0-RC-{os.environ['DIAG_RUNTIME_SHA'][:7]}-portable-test.zip"
           original=m.stage_payload(p,os.environ['DIAG_PORTABLE_SHA'],stage)
           assert len(original)==38
           # The guide in the strict build must be the exact current guide.

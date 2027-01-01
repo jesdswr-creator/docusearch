@@ -146,6 +146,19 @@ def verify_manifest(root, version):
           "App entry point changed")
     check(application.find(f"{{{UAP}}}VisualElements").attrib["DisplayName"] == "Docu-Search",
           "App display name changed")
+    extensions = application.findall(f"{{{NS}}}Extensions")
+    check(len(extensions) == 1 and application.find(f"{{{UAP}}}Extensions") is None,
+          "Application requires a single foundation Extensions wrapper")
+    children = list(extensions[0])
+    check(len(children) == 4 and all(
+        child.tag == f"{{{UAP}}}Extension" and
+        child.attrib.get("Category") == "windows.fileTypeAssociation" for child in children),
+        "Unexpected application extension declaration")
+    file_types = {ft.text for child in children for ft in
+                  child.findall(f"{{{UAP}}}FileTypeAssociation/{{{UAP}}}SupportedFileTypes/{{{UAP}}}FileType")}
+    check(file_types == {".pdf",".docx",".doc",".xlsx",".xls",".pptx",".ppt"},
+          "Existing file type associations changed")
+
 
 def validate_assets(stage):
     for name, (width, height) in ASSETS.items():

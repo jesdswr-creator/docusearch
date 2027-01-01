@@ -139,7 +139,7 @@
       <!-- ============================================================
            File type associations (.pdf, .docx, .xlsx, .pptx)
            ============================================================ -->
-      <uap:Extensions>
+      <Extensions>
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="pdf">
             <uap:DisplayName>PDF Document</uap:DisplayName>
@@ -175,21 +175,8 @@
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
-      </uap:Extensions>
-
-      <!-- ============================================================
-           Jump-list support (Win11 desktop5)
-           ============================================================ -->
-      <Extensions>
-        <desktop5:Extension
-            Category="windows.appUserModelId"
-            Executable="DocuSearch.exe"
-            EntryPoint="Windows.FullTrustApplication">
-          <desktop5:AppUserModelId
-              DisplayName="Docu-Search"
-              ActivatedByShellShortcut="true" />
-        </desktop5:Extension>
       </Extensions>
+
     </Application>
   </Applications>
 

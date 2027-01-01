@@ -93,6 +93,18 @@ class StorePackagingTest(unittest.TestCase):
         new = ET.fromstring(output)
         self.assertEqual(old.find(f"{{{m.NS}}}Identity").attrib, new.find(f"{{{m.NS}}}Identity").attrib)
         self.assertEqual(ET.tostring(old.find(f"{{{m.NS}}}Applications")), ET.tostring(new.find(f"{{{m.NS}}}Applications")))
+        app = new.find(f"{{{m.NS}}}Applications/{{{m.NS}}}Application")
+        wrapper = app.find(f"{{{m.NS}}}Extensions")
+        self.assertIsNotNone(wrapper)
+        self.assertEqual(len(wrapper), 4)
+        wrapper.tag = f"{{{m.UAP}}}Extensions"
+        with self.assertRaises(ValueError):
+            m.verify_manifest(new, "14.0.99999.0")
+        wrapper.tag = f"{{{m.NS}}}Extensions"
+        ET.SubElement(app, f"{{{m.NS}}}Extensions")
+        with self.assertRaises(ValueError):
+            m.verify_manifest(new, "14.0.99999.0")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
