@@ -37,6 +37,7 @@
 #include "../embeddings/BgeService.h"
 #include "../core/ExtractionController.h"
 #include "../core/MemoryMonitor.h"
+#include "../core/BackgroundWorkload.h"
 #include "../core/GracefulDegradation.h"
 #include "../core/SystemProfile.h"
 #include "../core/TierConfig.h"
@@ -354,7 +355,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     // Mid=2, HighEnd=4). Clamped to 1..4: each worker spawns its own
     // ocr helper process + PDFium rasterizer. Changing it takes effect
     // on the next launch (the pool's thread count is fixed at
-    // construction; throttle settings stay live via setAppSettings).
+    // construction; the shared governor updates at each system sample).
     // v1.7.23 (audit C2/B3): the tier table is read ONCE here and its
     // feature gates actually take effect — the fields existed since the
     // tier system landed but nothing consumed them.
@@ -367,7 +368,6 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     autoBackupEnabled_         = tierCfg.enableBackupAutomatic;
     ocrPool_ = std::make_unique<OcrWorkerPool>(
         std::clamp(qMin(settings_.maxWorkerThreads, tierOcr), 1, 4), this);
-    ocrPool_->setAppSettings(settings_);
     connect(ocrPool_.get(), &OcrWorkerPool::taskCompleted,
             this, &MainWindow::onOcrTaskCompleted);
     connect(ocrPool_.get(), &OcrWorkerPool::logMessage, this,
@@ -897,6 +897,9 @@ MainWindow::~MainWindow() {
     // first, THEN drain the pool (clear() drops queued embedding
     // batches; the BGE service dtor joins any in-flight batch itself).
     if (bgeInitFuture_.isValid()) bgeInitFuture_.waitForFinished();
+    // The monitor is stopped already: an admission wait may otherwise
+    // remain closed forever during shutdown.
+    if (bgeService_) bgeService_->cancelBackgroundBatch();
     if (embeddingController_) embeddingController_->shutdownForTeardown();
     if (ocrPool_) ocrPool_->shutdown();
     if (watcher_) watcher_->stop();
@@ -3103,6 +3106,7 @@ bool MainWindow::removeAndRebuildDatabase() {
     // UI-thread continuations cannot run while this method owns the
     // thread. Wait briefly for the dedicated inference/extraction pools
     // to finish their current work. Do not pump arbitrary UI events.
+    if (bgeService_) bgeService_->cancelBackgroundBatch();
     if (embeddingController_ && !embeddingController_->embeddingPool()->waitForDone(2500))
         return fail("AI is finishing a batch. Try reset again shortly. The index was not changed.");
     if (extractionController_ && !extractionController_->extractionPool()->waitForDone(2500))
@@ -3455,7 +3459,8 @@ void MainWindow::refreshAiStatus() {
     if (!aiStateLbl_) return;
     AiIndexActivity activity = AiIndexActivity::Idle;
     if (embeddingController_) {
-        if (embeddingController_->isPaused() || embeddingController_->isCpuDeferred())
+        if (embeddingController_->isPaused() || embeddingController_->isCpuDeferred() ||
+            BackgroundWorkload::instance().cpuPaused())
             activity = AiIndexActivity::Paused;
         else if (embeddingController_->isRebuildPurging()) activity = AiIndexActivity::Rebuilding;
         else if (embeddingController_->isPressureMode()) activity = AiIndexActivity::Throttled;
@@ -4104,9 +4109,8 @@ void MainWindow::applyNewSettings(const AppSettings& s) {
     const AppSettings oldSettings = settings_;
     settings_ = s;
 
-    // CPU throttle / pause-on-load settings reach the OCR pool (v1.7.9,
-    // previously OK-only — the Apply button never delivered them).
-    if (ocrPool_) ocrPool_->setAppSettings(settings_);
+    // The shared workload governor reads saved CPU settings at its next
+    // system sample; no worker reads a mutable AppSettings copy.
 
     darkMode_ = settings_.darkMode;
     pastelTheme_ = darkMode_ ? 1 : 0;   // v1.7.6 sync

@@ -3,6 +3,7 @@
 // ============================================================
 
 #include "OcrWorkerPool.h"
+#include "../core/BackgroundWorkload.h"
 #include "WindowsOcrEngine.h"
 #include "../core/Logger.h"
 #include "../core/FileUtils.h"
@@ -112,36 +113,6 @@ QImage prepareForOcr(QImage img) {
     return img;
 }
 
-// Read system-wide CPU usage as a percentage (0-100). Returns -1 if unavailable.
-int readSystemCpuUsage() {
-#ifdef Q_OS_WIN
-    // We sample total system CPU via GetSystemTimes (idle vs total).
-    thread_local FILETIME prevIdle{}, prevKernel{}, prevUser{};
-    FILETIME idle, kernel, user;
-    if (!GetSystemTimes(&idle, &kernel, &user)) return -1;
-    auto toU64 = [](const FILETIME& ft){
-        return (static_cast<ULONGLONG>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    };
-    const ULONGLONG id = toU64(idle),     ker = toU64(kernel),    usr = toU64(user);
-    const ULONGLONG pid = toU64(prevIdle), pk = toU64(prevKernel), pu = toU64(prevUser);
-    const ULONGLONG total = (ker - pk) + (usr - pu);
-    prevIdle = idle; prevKernel = kernel; prevUser = user;
-    if (total == 0 || (id - pid) > total || (pk == 0 && pu == 0)) return -1;
-    return static_cast<int>(100.0 * (1.0 - double(id - pid) / double(total)));
-#else
-    return 30; // mock on Linux dev
-#endif
-}
-
-// Sleep a worker thread for a small slice based on CPU target.
-void throttledSleep(int targetPct, int actualPct) {
-    // If actual CPU > target, sleep proportionally to throttle down.
-    if (actualPct <= 0 || actualPct <= targetPct) return;
-    // e.g., target 30%, actual 70% -> sleep (40/70)*100 ms per 100 ms work
-    int over = actualPct - targetPct;
-    int sleepMs = std::min(150, over * 2);
-    QThread::msleep(sleepMs);
-}
 } // namespace
 
 class OcrWorkerThread : public QThread {
@@ -164,10 +135,6 @@ OcrWorkerPool::OcrWorkerPool(int numThreads, QObject* parent)
 
 OcrWorkerPool::~OcrWorkerPool() {
     shutdown();
-}
-
-void OcrWorkerPool::setAppSettings(const AppSettings& s) {
-    settings_ = s;
 }
 
 void OcrWorkerPool::spawnWorkers() {
@@ -210,6 +177,7 @@ void OcrWorkerPool::clearQueue() {
         cancelledCount_.fetch_add(queue_.size());
         queue_.clear();
     }
+    BackgroundWorkload::instance().withdraw(WorkLane::Ocr);
     emit queueSizeChanged(0);
 }
 
@@ -227,8 +195,13 @@ void OcrWorkerPool::shutdown() {
     queueCond_.wakeAll();
     for (auto& t : threads_) {
         if (t->isRunning()) {
-            t->wait(2000);
-            if (t->isRunning()) t->terminate();
+            if (!t->wait(2000)) {
+                // Forced termination can strand the shared admission mutex,
+                // PDFium state or an acquired permit. Cancellation reaches
+                // helper waits/pages; let an in-flight decoder unwind safely.
+                DS_WARN("OCR", "Waiting for an in-flight OCR decoder to finish during shutdown.");
+                t->wait();
+            }
         }
     }
     threads_.clear();
@@ -237,6 +210,7 @@ void OcrWorkerPool::shutdown() {
 void OcrWorkerPool::onWorkerFinished() {}
 
 void OcrWorkerPool::workerLoop(int workerId) {
+    Q_UNUSED(workerId);
     // CRITICAL: install the SEH translator ON THIS THREAD.
     // _set_se_translator() is per-thread — main() only installs it on the
     // main thread. Without this, an access violation while parsing OCR
@@ -247,39 +221,31 @@ void OcrWorkerPool::workerLoop(int workerId) {
     WindowsOcrEngine engine;
     engine.init(); // If missing, each queued item receives a real error instead of stranding the queue.
 
-    QElapsedTimer cpuTimer;
-    cpuTimer.start();
-    int lastCpuSample = 0;
-
     for (;;) {
         if (stopping_.load()) return;
-
-        // Pause handling
         if (paused_.load()) {
-            QThread::msleep(250);
+            QThread::msleep(100);
             continue;
         }
-
-        // Periodically sample CPU usage; if above threshold, sleep.
-        if (cpuTimer.elapsed() > 1000) {
-            lastCpuSample = readSystemCpuUsage();
-            cpuTimer.restart();
-            if (settings_.pauseOnHeavyLoad && lastCpuSample > settings_.cpuPauseThresholdPct) {
-                DS_DEBUG("OCR", QString("CPU %1%% > threshold %2%% - pausing worker %3")
-                         .arg(lastCpuSample).arg(settings_.cpuPauseThresholdPct).arg(workerId));
-                QThread::msleep(2000);
-                continue;
-            }
-            throttledSleep(settings_.cpuTargetPct, lastCpuSample);
-        }
-
         OcrTask task;
+        std::shared_ptr<BackgroundWorkload::Permit> permit;
+        std::shared_ptr<BackgroundWorkload::OcrDocument> resident;
         {
             QMutexLocker lk(&queueMutex_);
             while (queue_.isEmpty() && !stopping_.load() && !paused_.load())
                 queueCond_.wait(&queueMutex_);
             if (stopping_.load()) return;
             if (queue_.isEmpty() || paused_.load()) continue;
+            resident = BackgroundWorkload::instance().tryReserveOcrDocument();
+            if (resident) permit = BackgroundWorkload::instance().tryEnter(WorkLane::Ocr);
+            if (!permit) {
+                resident.reset();
+                // Don't remove the task from the queue until admitted.
+                // Timed wait is released by cancellation/shutdown and
+                // avoids a spin when another lane owns all the slots.
+                queueCond_.wait(&queueMutex_, 250);
+                continue;
+            }
             task = queue_.dequeue();
         }
         emit queueSizeChanged(queueSize());
@@ -289,7 +255,18 @@ void OcrWorkerPool::workerLoop(int workerId) {
         OcrResult outcome = OcrResult::failure(QStringLiteral("Unsupported OCR format"));
         const auto* cancel = task.cancellation.get();
         const auto cancelled = [&] { return stopping_.load() || (cancel && cancel->load()); };
+        auto cpuReady = [&]() {
+            // Yield between page/rotation steps, including under newly
+            // detected CPU/RAM pressure. Keep the existing OCR input and
+            // recognized text intact; never mark a pressure wait as failure.
+            if (permit) permit->release();
+            permit.reset();
+            permit = BackgroundWorkload::instance().waitEnter(
+                WorkLane::Ocr, cancelled, [&] { return !paused_.load(); });
+            return permit && !cancelled();
+        };
         auto runOrientations = [&](const QImage& upright, const auto& rotate) {
+            if (!cpuReady()) return OcrResult::cancelled();
             OcrOrientationResults choices;
             const auto first = engine.ocrImage(prepareForOcr(upright), cancel);
             if (first.isCancelled() || !first.succeeded()) return first;
@@ -297,7 +274,7 @@ void OcrWorkerPool::workerLoop(int workerId) {
             choices.add(first, ocrCandidateRank(quality));
             if (ocrLooksMisoriented(quality)) {
                 for (const int orientation : {1, 3, 2}) {
-                    if (cancelled()) return OcrResult::cancelled();
+                    if (!cpuReady()) return OcrResult::cancelled();
                     const auto rotated = prepareForOcr(rotate(orientation));
                     if (rotated.isNull()) {
                         choices.add(OcrResult::failure(QStringLiteral("Cannot rotate OCR image")), -1);
@@ -336,7 +313,7 @@ void OcrWorkerPool::workerLoop(int workerId) {
                     OcrPageResults results;
                     const int pages = qMin(doc.pageCount(), Constants::kMaxPdfOcrPages);
                     for (int i = 0; i < pages; ++i) {
-                        if (cancelled()) { results.add(OcrResult::cancelled()); break; }
+                        if (!cpuReady()) { results.add(OcrResult::cancelled()); break; }
                         const double dpi = double(Constants::kPdfOcrDpi);
                         const auto upright = doc.renderPage(i, dpi);
                         if (upright.isNull()) {
@@ -361,8 +338,13 @@ void OcrWorkerPool::workerLoop(int workerId) {
         if (outcome.isCancelled()) cancelledCount_.fetch_add(1);
         else if (outcome.succeeded()) completedCount_.fetch_add(1);
         else failedCount_.fetch_add(1);
+        if (permit) permit->release();
+        resident.reset(); // image/PDF objects have already unwound
         emit taskCompleted(task.fileId, outcome);
         emit progress(completedCount_.load()+failedCount_.load()+cancelledCount_.load(), enqueuedCount_.load());
+        // Fair admission handles contending lanes; the small idle yield
+        // also avoids immediately waking the next helper after each document.
+        QThread::msleep(100);
     }
 }
 

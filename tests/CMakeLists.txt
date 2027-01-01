@@ -135,6 +135,10 @@ target_link_libraries(tst_IndexReset PRIVATE SQLite::SQLite3)
 add_test(NAME tst_IndexReset COMMAND tst_IndexReset)
 add_executable(tst_WelcomePolicy tst_WelcomePolicy.cpp)
 add_test(NAME tst_WelcomePolicy COMMAND tst_WelcomePolicy)
+find_package(Threads REQUIRED)
+add_executable(tst_BackgroundWorkloadStandalone tst_BackgroundWorkloadStandalone.cpp)
+target_link_libraries(tst_BackgroundWorkloadStandalone PRIVATE Threads::Threads)
+add_test(NAME tst_BackgroundWorkloadStandalone COMMAND tst_BackgroundWorkloadStandalone)
 add_executable(tst_WelcomeSettings tst_WelcomeSettings.cpp)
 target_link_libraries(tst_WelcomeSettings PRIVATE Qt6::Test Qt6::Core)
 add_test(NAME tst_WelcomeSettings COMMAND tst_WelcomeSettings)
@@ -242,6 +246,8 @@ if(MSVC AND DOCUSEARCH_HAS_PDFIUM)
         ${CMAKE_SOURCE_DIR}/src/core/SystemProfile.cpp
         ${CMAKE_SOURCE_DIR}/src/core/TierConfig.cpp
         ${CMAKE_SOURCE_DIR}/src/pdf/PdfiumDocument.cpp
+        ${CMAKE_SOURCE_DIR}/src/ocr/OcrWorkerPool.cpp
+        ${CMAKE_SOURCE_DIR}/src/ocr/WindowsOcrEngine.cpp
         ${CMAKE_SOURCE_DIR}/src/documents/TextExtractor.cpp
         ${CMAKE_SOURCE_DIR}/src/documents/PdfExtractor.cpp
         ${CMAKE_SOURCE_DIR}/src/documents/DocxExtractor.cpp
@@ -273,6 +279,7 @@ if(MSVC AND DOCUSEARCH_HAS_PDFIUM)
     set_target_properties(tst_ExtractorFuzz PROPERTIES
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_ExtractorFuzz PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
+    add_dependencies(tst_ExtractorFuzz docusearch_ocr_helper)
     add_test(NAME tst_ExtractorFuzz COMMAND tst_ExtractorFuzz)
 endif()
 

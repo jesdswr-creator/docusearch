@@ -3,6 +3,8 @@
 // ============================================================
 
 #include "BgeService.h"
+#include "../core/BackgroundWorkload.h"
+#include <QThread>
 #include "../core/Logger.h"
 #include "../core/SehTranslator.h"
 
@@ -326,6 +328,7 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
     // folder scan made batches queue behind walk/hash tasks.
     auto* watcher = new QFutureWatcher<void>(this);
     const auto generation = m_batchSignalGeneration;
+    m_cancelBackgroundBatch.store(false);
     auto future = QtConcurrent::run(
         m_pool ? m_pool : QThreadPool::globalInstance(),
         [this, watcher, engine, database, fileIds, texts, total, generation]() {
@@ -336,11 +339,17 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
         installSehTranslator();
 
         int success = 0, fail = 0;
+        const auto cancelled = [this]() {
+            return m_stopRequested.load() || m_cancelBackgroundBatch.load();
+        };
+        const auto acquire = [&]() -> std::shared_ptr<BackgroundWorkload::Permit> {
+            return BackgroundWorkload::instance().waitEnter(
+                WorkLane::Embed, cancelled, [] { return true; });
+        };
         for (int i = 0; i < total; ++i) {
-            // v1.7.11: bail out promptly when the service is being
-            // destroyed — this bounds the destructor's join to one
-            // in-flight inference.
-            if (m_stopRequested.load()) break;
+            if (cancelled()) break;
+            auto permit = acquire();
+            if (!permit || cancelled()) break;
             try {
                 const int fileId = fileIds[i];
                 // Phase 2: generate CHUNKED embeddings (one per ~1000-char
@@ -356,11 +365,11 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                 bool ok = false;
                 if (!database->hasEmbedding(fileId)) {
                     std::vector<float> emb;
-                    if (engine->embed(texts[i], emb) &&
+                    if (engine->embed(texts[i], emb) && !cancelled() &&
                         database->storeEmbedding(fileId, emb)) {
                         ++success;
                         ok = true;
-                    } else {
+                    } else if (!cancelled()) {
                         ++fail;
                     }
                 } else {
@@ -384,6 +393,9 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                         int chunkIndex = 0;
                         int offset = 0;
                         while (offset < textLen && chunkIndex < 50) {
+                            permit->release();
+                            permit = acquire();
+                            if (!permit || cancelled()) break;
                             int end = std::min(offset + CHUNK_SIZE, textLen);
                             // Try to split at sentence boundary.
                             if (end < textLen) {
@@ -407,7 +419,9 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
                             if (end == textLen || nextOffset <= offset) break;
                             offset = nextOffset;
                         }
-                        if (!chunks.empty()) {
+                        // Never publish a partial chunk set after cancellation;
+                        // the existing backfill can retry a missing chunk index.
+                        if (!cancelled() && !chunks.empty()) {
                             database->storeChunks(fileId, chunks);
                         }
                     }
@@ -415,12 +429,17 @@ void BgeService::embedDocumentsBatch(const QVector<int>& fileIds,
             } catch (...) {
                 ++fail;
             }
+            if (permit) permit->release();
+            if (cancelled()) break;
+            // Fair admission is checked for every inference; no user-
+            // visible query ever waits on the background governor.
             // Emit progress on the main thread.
             QMetaObject::invokeMethod(this, [this, i, total, generation]() {
                 if (generation == m_batchSignalGeneration)
                     emit embeddingProgress(i + 1, total);
             }, Qt::QueuedConnection);
         }
+        BackgroundWorkload::instance().withdraw(WorkLane::Embed);
         QMetaObject::invokeMethod(this, [this, success, fail, generation]() {
             if (generation == m_batchSignalGeneration)
                 emit embeddingFinished(success, fail);

@@ -36,7 +36,6 @@ public:
     explicit OcrWorkerPool(int numThreads, QObject* parent = nullptr);
     ~OcrWorkerPool() override;
 
-    void setAppSettings(const AppSettings& s);
     void enqueue(const OcrTask& t);
     void enqueueBatch(const QList<OcrTask>& ts);
     void clearQueue();
@@ -81,7 +80,6 @@ private:
     std::atomic<int>      cancelledCount_{0};
     std::atomic<int>      enqueuedCount_{0};
 
-    AppSettings           settings_;
 };
 
 } // namespace DocuSearch

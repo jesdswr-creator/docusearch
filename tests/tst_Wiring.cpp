@@ -38,6 +38,7 @@
 #include "../src/embeddings/IEmbeddingService.h"
 #include "../src/database/Database.h"
 #include "../src/database/IndexReset.h"
+#include "../src/core/BackgroundWorkload.h"
 #include "../src/database/Schema.h"
 #include "../src/database/FileRepository.h"
 
@@ -517,6 +518,30 @@ private slots:
     // --------------------------------------------------------
     // 6. DB RESET: late OCR results must not write
     // --------------------------------------------------------
+    void extractionGovernorPausesAndResumesWithoutDroppingFile() {
+        auto& governor = DocuSearch::BackgroundWorkload::instance();
+        struct Restore { ~Restore() {
+            DocuSearch::BackgroundWorkload::instance().withdraw(DocuSearch::WorkLane::Extract);
+            DocuSearch::BackgroundWorkload::instance().update(4096,0,0,false,30,80,true);
+        }} restore;
+        governor.update(4096,0,95,true,30,80,true);
+        const qint64 id = seedFile("governor.pdf", "pdf", IS::kMetadataOnly, OS::kNotNeeded);
+        auto worker = QSharedPointer<FakeWorker>::create();
+        ExtractionController ex;
+        ex.setDatabase(db_.get());
+        ex.setWorkerFn([worker](const QString& path, const QString& ext) { return (*worker)(path, ext); });
+        ex.setTickIntervalMs(20);
+        QSignalSpy finished(&ex, &ExtractionController::sessionFinished);
+        ex.startSession(todosFor({id}), {});
+        QTest::qWait(200);
+        QVERIFY(worker->snapshot().isEmpty());
+        QCOMPARE(documentTextRows(id), 0);
+        governor.update(4096,0,0,false,30,80,true);
+        QVERIFY(waitForSpy(finished, 1));
+        QCOMPARE(worker->snapshot().size(), 1);
+        QVERIFY(documentTextEquals(id, "text of governor.pdf"));
+    }
+
     void indexResetDrainsNativeAndDropsLateCompletions() {
         const qint64 old = seedFile("reset-old.pdf", "pdf", IS::kMetadataOnly, OS::kNotNeeded);
         auto worker = QSharedPointer<FakeWorker>::create();

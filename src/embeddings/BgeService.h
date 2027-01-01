@@ -45,6 +45,7 @@ public:
     // Reset after the embedding pool drains: suppress old queued UI progress
     // and completion before the next library can start a fresh batch.
     void invalidateQueuedBatchSignals() { ++m_batchSignalGeneration; }
+    void cancelBackgroundBatch() { m_cancelBackgroundBatch.store(true); }
 
     // Search for documents semantically similar to the query.
     // Returns up to topK results with similarity >= threshold.
@@ -161,6 +162,7 @@ private:
     QFuture<void>     m_batchFuture;
     quint64           m_batchSignalGeneration = 0; // UI thread only
     std::atomic<bool> m_stopRequested{false};
+    std::atomic<bool> m_cancelBackgroundBatch{false};
 
     // v1.7.20: dedicated worker pool (owned by MainWindow; may be null =
     // use the global pool). Not accessed by the worker itself — only used

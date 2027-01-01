@@ -19,6 +19,8 @@
 #include <QFile>
 #include <fpdfview.h>
 #include "../src/pdf/PdfiumDocument.h"
+#include "../src/ocr/OcrWorkerPool.h"
+#include "../src/core/BackgroundWorkload.h"
 #include <QRandomGenerator>
 #include <QByteArray>
 #include <cstring>
@@ -62,6 +64,36 @@ private slots:
         // Install SEH translator so Poppler access violations are
         // caught as C++ exceptions instead of crashing the test.
         DocuSearch::installSehTranslator();
+    }
+
+    void testOcrWorkerGovernorPauseResetResume() {
+        auto& governor = BackgroundWorkload::instance();
+        struct Restore { ~Restore() {
+            BackgroundWorkload::instance().withdraw(WorkLane::Ocr);
+            BackgroundWorkload::instance().update(4096,0,0,false,30,80,true);
+        }} restore;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage blank(320,240,QImage::Format_ARGB32);
+        blank.fill(Qt::white);
+        const auto path = dir.filePath("blank.png");
+        QVERIFY(blank.save(path));
+        governor.update(4096,0,95,true,30,80,true);
+        OcrWorkerPool pool(1);
+        QSignalSpy completed(&pool, &OcrWorkerPool::taskCompleted);
+        pool.enqueue({1,path,"png",{}});
+        QTest::qWait(400);
+        QCOMPARE(completed.size(),0);
+        QCOMPARE(pool.queueSize(),1);
+        pool.clearQueue();
+        QCOMPARE(pool.queueSize(),0);
+        governor.update(4096,0,0,false,30,80,true);
+        pool.enqueue({2,path,"png",{}});
+        QTRY_COMPARE_WITH_TIMEOUT(completed.size(),1,30000);
+        QCOMPARE(completed.at(0).at(0).toLongLong(),qint64(2));
+        const auto result=completed.at(0).at(1).value<OcrResult>();
+        QVERIFY2(result.outcome==OcrOutcome::NoText,qPrintable(result.diagnostic));
+        pool.shutdown();
     }
 
     void testRasterMatchesSdkOwnedBuffer() {

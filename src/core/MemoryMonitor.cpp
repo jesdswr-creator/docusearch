@@ -4,6 +4,8 @@
 
 #include "MemoryMonitor.h"
 #include "Logger.h"
+#include "BackgroundWorkload.h"
+#include "Config.h"
 
 #ifdef Q_OS_WIN
 #  include <windows.h>
@@ -33,7 +35,7 @@ MemoryMonitor::~MemoryMonitor() {
 
 void MemoryMonitor::startMonitoring() {
     if (!m_timer->isActive())
-        m_timer->start(5000);
+        m_timer->start(2000);
     checkMemory();
 }
 
@@ -90,6 +92,19 @@ void MemoryMonitor::checkMemory() {
 #endif
     m_sampleValid.store(valid);
     m_cpuPercent.store(sampleCpuPercent());
+    bool recentInput = false;
+#ifdef Q_OS_WIN
+    LASTINPUTINFO li = {};
+    li.cbSize = sizeof(li);
+    if (GetLastInputInfo(&li))
+        recentInput = static_cast<DWORD>(GetTickCount() - li.dwTime) < 5000;
+#endif
+    const auto settings = Config::instance().load();
+    BackgroundWorkload::instance().update(
+        valid ? m_totalRAM.load() / (1024 * 1024) : 0,
+        static_cast<int>(m_pressureLevel.load()), m_cpuPercent.load(),
+        recentInput, settings.cpuTargetPct, settings.cpuPauseThresholdPct,
+        settings.pauseOnHeavyLoad);
     emit sampleUpdated();
 }
 

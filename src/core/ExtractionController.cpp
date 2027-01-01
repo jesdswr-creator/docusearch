@@ -20,6 +20,7 @@
 #include "ExtractionController.h"
 
 #include "Constants.h"
+#include "BackgroundWorkload.h"
 #include "FileUtils.h"
 #include "Logger.h"
 #include "SehTranslator.h"
@@ -254,6 +255,7 @@ int ExtractionController::filesPerMinute() const
 
 void ExtractionController::invalidateSession()
 {
+    BackgroundWorkload::instance().withdraw(WorkLane::Extract);
     ++m_sessionGen;
     m_session.clear();
     m_cancelFlag.store(false);
@@ -557,6 +559,11 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 ++state->failed;
             } else {
 
+                // Non-blocking: retry on the ordinary timer, without
+                // changing the current item or status.
+                auto permit = BackgroundWorkload::instance().tryEnter(WorkLane::Extract);
+                if (!permit) return;
+
                 // ── BEFORE log: filename + type + size ──────────────────
                 // If the app crashes during extraction, this is the LAST
                 // line in the log — it tells us exactly which file killed it.
@@ -597,7 +604,11 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 m_inFlight = true;
                 const ExtractionTodo cur = item;
                 m_watcher->setFuture(QtConcurrent::run(
-                    m_pool, [this, cur]() -> ExtractionResult {
+                    m_pool, [this, cur, permit]() -> ExtractionResult {
+                        struct ReleaseAtExit {
+                            std::shared_ptr<BackgroundWorkload::Permit> p;
+                            ~ReleaseAtExit() { p->release(); }
+                        } release{permit};
                         // SEH translator is PER-THREAD — install it on this
                         // worker so an access violation inside a parser is
                         // caught by catch(...) instead of crashing. Runs on
