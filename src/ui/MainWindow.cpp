@@ -386,19 +386,8 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     extractionController_->setWorkerFn([](const QString& path, const QString& ext) {
         return DocumentExtractorRegistry::instance().extractByExtension(path, ext);
     });
-    extractionController_->setPathGate([this](const QString& p) -> bool {
-        // Settings-driven admissibility (the controller adds the
-        // constant extension allowlist + existence checks itself).
-        for (const QString& drive : settings_.indexedDrives) {
-            if (FileUtils::isUnderAny(p,{drive}) && FileUtils::isSafeTraversalRoot(drive)) {
-                if (FileUtils::isUnderAny(p, settings_.excludedFolders) ||
-                    FileUtils::hasReparseAncestor(p,drive))
-                    return false;
-                const QString e = FileUtils::extensionOf(p).toLower();
-                return !normalizedExtSet(settings_.excludedExtensions).contains(e);
-            }
-        }
-        return false;
+    extractionController_->setPathGate([this](const QString& p) {
+        return admitsIndexedPath(p);
     });
     extractionController_->setOcrHooks(
         [this](const QList<ExtractionController::ExtractionTodo>& l) -> int {
@@ -2623,7 +2612,10 @@ void MainWindow::onAddFolder() {
         return;
     }
     if (folder.isEmpty()) return;
-
+    if (!FileUtils::isSafeTraversalRoot(folder)) {
+        QMessageBox::warning(this,"Add Folder","Choose a folder without junctions or symbolic links.");
+        return;
+    }
     try {
         statusBar()->showMessage("Scanning " + folder + " ...");
 
@@ -2632,7 +2624,7 @@ void MainWindow::onAddFolder() {
         // monitored — later changes in them went unseen until the next
         // hourly scan (another "deleted files still show up" contributor).
         // v1.7.23: tier gate — LowEnd scans hourly instead (audit C2).
-        if (watcher_ && liveIndexingEnabled_ && !watcher_->isWatched(folder)) {
+        if (watcher_ && settings_.monitorFileChanges && liveIndexingEnabled_ && !watcher_->isWatched(folder)) {
             watcher_->addWatch(folder);
         }
 
@@ -2654,13 +2646,10 @@ void MainWindow::onAddFolder() {
             for (const QString& root : settings_.indexedDrives) {
                 if (root.trimmed().isEmpty()) continue;
                 const QString rp = QDir::cleanPath(root);
-                if (rp.compare(canon, Qt::CaseInsensitive) == 0 ||
-                    canon.startsWith(rp + QDir::separator(),
-                                     Qt::CaseInsensitive)) {
+                if (FileUtils::isUnderAny(canon,{rp})) {
                     covered = true;            // already listed / parent covers it
                     kept << root;
-                } else if (!rp.startsWith(canon + QDir::separator(),
-                                          Qt::CaseInsensitive)) {
+                } else if (!FileUtils::isUnderAny(rp,{canon})) {
                     kept << root;              // unrelated — keep
                 }
                 // else: rp sits inside the new folder — the parent covers it
@@ -3163,6 +3152,89 @@ bool MainWindow::removeAndRebuildDatabase() {
     return true;
 }
 
+// Restore is an exclusive index transaction, not a file swap. A live
+// external WAL reader may keep its old snapshot; all app writers are
+// parked until the SQLite backup API commits or rolls back.
+bool MainWindow::restoreDatabaseFromBackup(const QString& zipPath) {
+    const auto fail = [this](const QString& message) {
+        statusBar()->showMessage("Restore did not complete.",8000);
+        QMessageBox::warning(this,"Restore",message);
+        return false;
+    };
+    if (!db_ || !db_->raw() || dbResetting_) return fail("Database is not available.");
+    if ((scanPipeline_ && scanPipeline_->hasOutstandingJobs()) ||
+        (duplicateScan_ && duplicateScan_->isRunning()) ||
+        autoBackupInFlight_ || ocrThisFileInFlight_.load())
+        return fail("A scan, backup or manual OCR is still running. Wait for it to finish, then retry.");
+    if (bgeService_) bgeService_->cancelBackgroundBatch();
+    if (embeddingController_ && !embeddingController_->embeddingPool()->waitForDone(2500))
+        return fail("AI is finishing an inference. Try restore again shortly.");
+    if (extractionController_ && !extractionController_->extractionPool()->waitForDone(2500))
+        return fail("Text extraction is finishing a file. Try restore again shortly.");
+
+    dbResetting_ = true;
+    if (extractionController_) extractionController_->setDbResetting(true);
+    // No event pump: worker completions and file watcher notifications
+    // cannot race this UI-thread transaction. OCR only writes via that UI.
+    BackupManager manager;
+    QString error;
+    const auto prepare = [](const QString& stagedPath, QString* why) {
+        Database staged;
+        if (!staged.open(stagedPath,why)) return false;
+        const int version = Schema::currentVersion(staged);
+        if (version > Schema::kLatestSchemaVersion) {
+            *why = "Backup was created by a newer schema."; return false;
+        }
+        sqlite3_stmt* stmt = nullptr;
+        // A foreign/empty SQLite database is not a Docu-Search backup.
+        const bool recognized = sqlite3_prepare_v2(staged.raw(),
+            "SELECT id,path,filename,extension,size FROM Files LIMIT 0", -1,&stmt,nullptr)==SQLITE_OK;
+        sqlite3_finalize(stmt);
+        if (!recognized || !Schema::initialize(staged)) {
+            *why = "Unrecognized or unsupported index schema."; return false;
+        }
+        // Validate migrated schema and contents before touching the live index.
+        stmt = nullptr;
+        const bool valid = sqlite3_prepare_v2(staged.raw(),"PRAGMA quick_check;",-1,&stmt,nullptr)==SQLITE_OK
+            && sqlite3_step(stmt)==SQLITE_ROW
+            && QByteArray(reinterpret_cast<const char*>(sqlite3_column_text(stmt,0)))=="ok";
+        sqlite3_finalize(stmt);
+        if (!valid) { *why = "Migrated backup failed SQLite integrity check."; return false; }
+        return true;
+    };
+    if (!manager.restore(zipPath,Config::instance().dbPath(),&error,prepare)) {
+        if (extractionController_) extractionController_->setDbResetting(false);
+        dbResetting_ = false;
+        return fail("Restore failed: "+error+"\nThe previous committed index was not replaced.");
+    }
+    // Discard every pre-restore result generation even if the restored
+    // snapshot uses some of the same historical file IDs.
+    if (extractionController_) extractionController_->invalidateForIndexReset();
+    if (ocrPool_) ocrPool_->clearQueue();
+    if (embeddingController_) embeddingController_->stopAll();
+    if (bgeService_) bgeService_->invalidateQueuedBatchSignals();
+    ++searchGen_;
+    if (activeSemanticCancel_) activeSemanticCancel_->store(true);
+    if (searchBar_) { searchBar_->setExtracting(false); searchBar_->setText(QString()); }
+    if (extractionProgressBar_) extractionProgressBar_->setVisible(false);
+    dupResults_.clear(); dupKeys_.clear();
+    if (resultsPane_) resultsPane_->clear();
+    onFileSelected(0,QString());
+    aiBackgroundDetail_.clear();
+    loadAiSearchSettings();
+    refreshAiStatus();
+    updateIndexStats();
+    refreshSavedSearches();
+    DS_INFO("Database","Restore transaction committed; validated snapshot active.");
+    QTimer::singleShot(0,this,[this]() {
+        if (extractionController_) extractionController_->setDbResetting(false);
+        dbResetting_ = false;
+        statusBar()->showMessage("Database restored successfully.",10000);
+        requestAutoExtract();
+    });
+    return true;
+}
+
 // ============================================================
 // OCR status indicator
 // ============================================================
@@ -3288,38 +3360,44 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
 // ============================================================
 // Semantic search (BGE + Hybrid)
 // ============================================================
+void MainWindow::loadAiSearchSettings() {
+    if (!hybridSearch_) return;
+    // Phase 1.1: Load AI settings from SemanticSettings table at startup.
+    // Previously used hardcoded defaults (0.30, 0.50, 20) which ignored
+    // any changes the user made via the Settings sliders.
+    if (db_) {
+        sqlite3* raw = db_->raw();
+        if (raw) {
+            sqlite3_stmt* s = nullptr;
+            if (sqlite3_prepare_v2(raw,
+                "SELECT key, value FROM SemanticSettings;", -1, &s, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(s) == SQLITE_ROW) {
+                    const char* key = reinterpret_cast<const char*>(sqlite3_column_text(s, 0));
+                    const char* val = reinterpret_cast<const char*>(sqlite3_column_text(s, 1));
+                    if (!key || !val) continue;
+                    QString k = QString::fromUtf8(key);
+                    QString v = QString::fromUtf8(val);
+                    if (k == "semantic_weight") {
+                        hybridSearch_->setSemanticWeight(v.toFloat());
+                    } else if (k == "similarity_threshold") {
+                        hybridSearch_->setThreshold(v.toFloat());
+                    } else if (k == "top_k") {
+                        hybridSearch_->setTopK(v.toInt());
+                    }
+                }
+                sqlite3_finalize(s);
+            }
+        }
+    }
+    DS_INFO("BGE", "AI settings loaded from database.");
+
+}
+
 void MainWindow::initializeSemanticSearch() {
     try {
         hybridSearch_ = std::make_unique<HybridSearchEngine>();
 
-        // Phase 1.1: Load AI settings from SemanticSettings table at startup.
-        // Previously used hardcoded defaults (0.30, 0.50, 20) which ignored
-        // any changes the user made via the Settings sliders.
-        if (db_) {
-            sqlite3* raw = db_->raw();
-            if (raw) {
-                sqlite3_stmt* s = nullptr;
-                if (sqlite3_prepare_v2(raw,
-                    "SELECT key, value FROM SemanticSettings;", -1, &s, nullptr) == SQLITE_OK) {
-                    while (sqlite3_step(s) == SQLITE_ROW) {
-                        const char* key = reinterpret_cast<const char*>(sqlite3_column_text(s, 0));
-                        const char* val = reinterpret_cast<const char*>(sqlite3_column_text(s, 1));
-                        if (!key || !val) continue;
-                        QString k = QString::fromUtf8(key);
-                        QString v = QString::fromUtf8(val);
-                        if (k == "semantic_weight") {
-                            hybridSearch_->setSemanticWeight(v.toFloat());
-                        } else if (k == "similarity_threshold") {
-                            hybridSearch_->setThreshold(v.toFloat());
-                        } else if (k == "top_k") {
-                            hybridSearch_->setTopK(v.toInt());
-                        }
-                    }
-                    sqlite3_finalize(s);
-                }
-            }
-        }
-        DS_INFO("BGE", "AI settings loaded from database.");
+        loadAiSearchSettings();
 
         // Wire up the AI slider switch.
         if (aiSwitch_) {
@@ -3664,8 +3742,19 @@ void MainWindow::onIndexingFinished() {
 // ============================================================
 // File watcher
 // ============================================================
+bool MainWindow::admitsIndexedPath(const QString& p) const {
+    const QString ext=FileUtils::extensionOf(p).toLower();
+    if (!Constants::isIndexableExtension(ext) ||
+        normalizedExtSet(settings_.excludedExtensions).contains(ext) ||
+        FileUtils::isUnderAny(p,settings_.excludedFolders)) return false;
+    for (const QString& root:settings_.indexedDrives)
+        if (FileUtils::isUnderAny(p,{root}) && FileUtils::isSafeTraversalRoot(root) &&
+            !FileUtils::hasReparseAncestor(p,root)) return true;
+    return false;
+}
+
 void MainWindow::onFileAdded(const QString& path) {
-    if (dbResetting_) return;
+    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
     if (!repo_ || !db_) return;
     try {
         if (!extractAndIndexFile(path)) return;
@@ -3699,7 +3788,7 @@ bool MainWindow::extractAndIndexFile(const QString& path) {
 }
 
 void MainWindow::onFileModified(const QString& path) {
-    if (dbResetting_) return;
+    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
     if (!repo_ || !db_) return;
     try {
         // v1.7.5: the old code routed through indexer_->reindexFile(),
@@ -3726,9 +3815,16 @@ void MainWindow::onFileModified(const QString& path) {
 }
 
 void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
-    if (dbResetting_) return;
+    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
     if (!repo_ || !db_) return;
     try {
+        // Renaming to an excluded/unsupported/reparse path must never
+        // put that destination into the searchable index.
+        if (!admitsIndexedPath(newPath) || !QFileInfo(newPath).isFile()) {
+            repo_->deleteByPath(oldPath);
+            updateIndexStats();
+            return;
+        }
         // Task 2 Part A: Update path without re-extracting (content unchanged).
         // Look up file_id by old path, update path + filename in-place.
         FileRecord r;
@@ -3776,8 +3872,10 @@ void MainWindow::onFileRenamed(const QString& oldPath, const QString& newPath) {
 }
 
 void MainWindow::onFileDeleted(const QString& path) {
-    if (dbResetting_) return;
+    if (dbResetting_ || !settings_.monitorFileChanges || !liveIndexingEnabled_) return;
     if (!repo_ || !db_) return;
+    if (!admitsIndexedPath(path) || QFileInfo::exists(path) || !storageRootReachable(path))
+        return;
     try {
         // Task 2 Part A: Delete from ALL tables (Files, DocumentText, Tags,
         // Notes, SearchIndex, BgeEmbeddings). deleteByPath → deleteFile
@@ -3954,8 +4052,13 @@ void MainWindow::onOpenSettings() {
                 // OK diffed new-vs-new and silently skipped the
                 // scan/watch/purge for those folders ("Apply then OK"
                 // lost folder changes entirely).
-                applyNewSettings(s);
-                statusBar()->showMessage("Settings applied.", 3000);
+                if (applyNewSettings(s))
+                    statusBar()->showMessage("Settings applied.", 3000);
+            });
+
+        QObject::connect(&dlg, &SettingsDialog::settingsCommitRequested,
+            this, [this,&dlg](const AppSettings& s) {
+                if (applyNewSettings(s)) dlg.accept();
             });
 
         QObject::connect(&dlg, &SettingsDialog::removeDatabaseRequested,
@@ -3964,60 +4067,10 @@ void MainWindow::onOpenSettings() {
             });
 
         QObject::connect(&dlg, &SettingsDialog::restoreRequested,
-            this, [this](const QString& zipPath){
-                // v1.7.23 B2 (audit): the old flow removed the live
-                // database BEFORE expanding the zip, so a failed expand
-                // left db_->open() to create a blank, schema-less file.
-                // BackupManager::restore now expands into a temp dir,
-                // validates the SQLite header and only then swaps - on
-                // failure the original file is untouched. Pipelines are
-                // parked the same way removeAndRebuildDatabase() parks
-                // them, and Schema::initialize runs after reopen so a
-                // backup taken by an older build migrates forward.
-                statusBar()->showMessage("Restoring database...", 0);
-                if (extractionController_) {
-                    extractionController_->setDbResetting(true);
-                    extractionController_->invalidateSession();
-                }
-                if (embeddingController_) embeddingController_->stopAll();
-                dbResetting_ = true;
-                db_->close();
-
-                BackupManager bm;
-                QString restoreErr;
-                const bool ok = bm.restore(zipPath,
-                                           Config::instance().dbPath(),
-                                           &restoreErr);
-                QString openErr;
-                if (db_->open(Config::instance().dbPath(), &openErr)) {
-                    Schema::initialize(*db_);
-                } else if (!openErr.isEmpty()) {
-                    DS_ERROR("Database",
-                             "Reopen after restore failed: " + openErr);
-                }
-                dbResetting_ = false;
-                if (extractionController_) {
-                    extractionController_->setDatabase(db_.get());
-                    extractionController_->setDbResetting(false);
-                }
-                if (embeddingController_)
-                    embeddingController_->setDatabase(db_.get());
-
-                if (ok) {
-                    statusBar()->showMessage(
-                        "Database restored. Please restart Docu-Search.",
-                        8000);
-                    updateIndexStats();
-                    refreshSavedSearches();
-                } else {
-                    statusBar()->showMessage(
-                        QStringLiteral("Restore failed%1. The previous "
-                                       "database is unchanged.")
-                            .arg(restoreErr.isEmpty()
-                                     ? QStringLiteral(".")
-                                     : QStringLiteral(": ") + restoreErr),
-                        10000);
-                }
+            this, [this, &dlg](const QString& zipPath) {
+                // Do not apply stale controls from before the restored
+                // index/AI preferences. Reopen Settings for fresh values.
+                if (restoreDatabaseFromBackup(zipPath)) dlg.reject();
             });
 
         // Task 3 Fix D: Wire AI settings sliders to HybridSearchEngine.
@@ -4086,18 +4139,11 @@ void MainWindow::onOpenSettings() {
                 if (embeddingController_) embeddingController_->startRebuild();
             });
 
-        const int rc = dlg.exec();
+        dlg.exec();
         refreshSavedSearches();
         // The user may have just closed the dialog after running an
         // external install script. Refresh the OCR status indicator.
         updateOcrStatusIndicator();
-        if (rc == QDialog::Accepted) {
-            // v1.7.11: same shared path as the Apply button. Because
-            // applyNewSettings() diffs against the live settings_, an
-            // earlier Apply click is naturally idempotent here — folders
-            // it already scanned/purged are seen as unchanged.
-            applyNewSettings(dlg.result());
-        }
     } catch (...) {
         statusBar()->showMessage("Settings dialog failed.", 3000);
     }
@@ -4105,113 +4151,93 @@ void MainWindow::onOpenSettings() {
 
 // v1.7.11: THE single settings-apply path (Apply button AND OK button).
 // Diffs against the current settings_ so it is safe to call repeatedly.
-void MainWindow::applyNewSettings(const AppSettings& s) {
-    const AppSettings oldSettings = settings_;
-    settings_ = s;
+bool MainWindow::applyNewSettings(const AppSettings& s) {
+    if (dbResetting_) {
+        QMessageBox::warning(this,"Settings","The index is changing. Please retry shortly.");
+        return false;
+    }
+    const AppSettings old = settings_;
+    const auto folded=[](const QStringList& list) {
+        QSet<QString> out;
+        for(const QString& p:list) if(!p.trimmed().isEmpty())
+            out.insert(QDir::cleanPath(QDir::fromNativeSeparators(p)).toLower());
+        return out;
+    };
+    const auto oldRoots=folded(old.indexedDrives);
+    const bool scopeChanged = oldRoots!=folded(s.indexedDrives) ||
+        folded(old.excludedFolders)!=folded(s.excludedFolders) ||
+        normalizedExtSet(old.excludedExtensions)!=normalizedExtSet(s.excludedExtensions);
+    const auto fail=[this](const QString& why) {
+        QMessageBox::warning(this,"Settings",why);return false;
+    };
+    if (scopeChanged) {
+        for(const QString& root:s.indexedDrives) {
+            if (oldRoots.contains(QDir::cleanPath(QDir::fromNativeSeparators(root)).toLower())) continue;
+            if (!QFileInfo(root).isDir() || !FileUtils::isSafeTraversalRoot(root))
+                return fail("Select an accessible folder without junctions or symbolic links: "+root);
+        }
+        // Prevent stale scans and writer completions from reintroducing
+        // rows outside the new scope. Keep dialog and settings unchanged
+        // on any failure; retry while idle if necessary.
+        if ((scanPipeline_ && scanPipeline_->hasOutstandingJobs()) ||
+            (duplicateScan_ && duplicateScan_->isRunning()) ||
+            autoBackupInFlight_ || ocrThisFileInFlight_.load())
+            return fail("A scan, backup or manual OCR is running. Wait for it to finish before changing indexed folders.");
+        if (bgeService_) bgeService_->cancelBackgroundBatch();
+        if (embeddingController_ && !embeddingController_->embeddingPool()->waitForDone(2500))
+            return fail("AI is finishing an inference. Please retry the settings change.");
+        if (extractionController_ && !extractionController_->extractionPool()->waitForDone(2500))
+            return fail("Text extraction is finishing a file. Please retry the settings change.");
+        dbResetting_=true;
+        if (extractionController_) extractionController_->setDbResetting(true);
+        ScanParams scope;
+        scope.folders=s.indexedDrives; scope.excludedFolders=s.excludedFolders;
+        scope.excludedExtensions=s.excludedExtensions;
+        if (!db_ || ScanPipelineController::reconcileIndexScope(*db_,scope)<0) {
+            if (extractionController_) extractionController_->setDbResetting(false);
+            dbResetting_=false;
+            return fail("Could not reconcile indexed folders. Settings and the index remain unchanged.");
+        }
+        if (extractionController_) extractionController_->invalidateForIndexReset();
+        if (ocrPool_) ocrPool_->clearQueue();
+        if (embeddingController_) embeddingController_->stopAll();
+        if (bgeService_) bgeService_->invalidateQueuedBatchSignals();
+        ++searchGen_;
+        if (activeSemanticCancel_) activeSemanticCancel_->store(true);
+        dupResults_.clear();dupKeys_.clear();
+        if(resultsPane_) resultsPane_->clear();
+        onFileSelected(0,QString());
+    }
 
-    // The shared workload governor reads saved CPU settings at its next
-    // system sample; no worker reads a mutable AppSettings copy.
-
-    darkMode_ = settings_.darkMode;
-    pastelTheme_ = darkMode_ ? 1 : 0;   // v1.7.6 sync
+    // Only persist settings after the required database change committed.
+    settings_=s;
+    settings_.welcomeDone = old.welcomeDone || s.welcomeDone;
+    settings_.firstRunDone = old.firstRunDone || s.firstRunDone;
+    settings_.junkTextAuditDone = old.junkTextAuditDone || s.junkTextAuditDone;
+    darkMode_=settings_.darkMode;
+    pastelTheme_=darkMode_?1:0;
     saveSettings();
     applyTheme();
     updateIndexStats();
-    updateOcrStatusIndicator();  // refresh in case OCR setup changed
-
-    // ---- Live-monitoring master switch (v1.7.11) ----
-    // The "Monitor indexed drives for live changes" checkbox existed in
-    // Settings since day one but was consumed by NOTHING — the watcher
-    // always ran. Honor it: OFF stops every watch thread; ON re-arms
-    // watches for all indexed folders.
-    if (watcher_) {
-        if (!settings_.monitorFileChanges && oldSettings.monitorFileChanges) {
-            watcher_->stop();
-            DS_INFO("Watcher", "Live monitoring disabled in Settings.");
-        } else if (settings_.monitorFileChanges &&
-                   !oldSettings.monitorFileChanges) {
-            if (!settings_.indexedDrives.isEmpty() && liveIndexingEnabled_)
-                watcher_->addWatches(settings_.indexedDrives);
-            DS_INFO("Watcher", "Live monitoring re-enabled in Settings.");
-        }
+    updateOcrStatusIndicator();
+    if (watcher_ && (scopeChanged || settings_.monitorFileChanges!=old.monitorFileChanges)) {
+        watcher_->stop();
+        if(settings_.monitorFileChanges && liveIndexingEnabled_)
+            watcher_->addWatches(settings_.indexedDrives);
     }
-
-    // v1.7.4: case-fold the folder lists before diffing — Windows
-    // paths are case-insensitive and QStringList::contains is not,
-    // so "D:\Docs" vs "d:\docs" used to look like two folders.
-    auto toFolded = [](const QStringList& list) {
-        QSet<QString> folded;
-        folded.reserve(list.size());
-        for (const QString& f : list)
-            folded.insert(FileUtils::toNative(f).toLower());
-        return folded;
-    };
-    const QSet<QString> oldFolded = toFolded(oldSettings.indexedDrives);
-    const QSet<QString> newFolded = toFolded(settings_.indexedDrives);
-
-    // ---- NEWLY EXCLUDED folders: purge their rows right away ----
-    // v1.7.11: adding "D:\Movies" to Excluded Folders now takes effect
-    // immediately — its already-indexed rows are removed on the spot
-    // instead of lingering (searchable!) until the next hourly scan's
-    // prune pass finally dropped them.
-    {
-        const QSet<QString> oldExcluded = toFolded(oldSettings.excludedFolders);
-        for (const QString& ex : settings_.excludedFolders) {
-            if (oldExcluded.contains(FileUtils::toNative(ex).toLower()))
-                continue;  // was already excluded
-            statusBar()->showMessage(
-                QStringLiteral("Removing excluded folder '%1' from the index...")
-                    .arg(ex));
-            purgeFolderFromIndex(ex);
-        }
+    if (scopeChanged) {
+        QTimer::singleShot(0,this,[this]() {
+            if (extractionController_) extractionController_->setDbResetting(false);
+            dbResetting_=false;
+            // Rescan retained roots, including restored exclusions; ordinary
+            // unchanged files remain indexed and are not rehashed.
+            autoScanIndexedFolders();
+            autoExtractRetryLeft_=20;
+            QTimer::singleShot(4000,this,[this]() {requestAutoExtract();});
+            if(searchBar_ && !searchBar_->text().trimmed().isEmpty()) onSearch(searchBar_->text());
+        });
     }
-
-    // ---- REMOVED folders: stop watching + purge their rows ----
-    // v1.7.4 fix for "removed the folders from settings menu,
-    // nothing happens": the rows used to stay in Files/SearchIndex
-    // forever (still searchable, still in duplicates) and the
-    // watcher kept watching the removed root. Now the whole index
-    // footprint of the folder is deleted on the spot.
-    int removedFolders = 0;
-    for (const QString& drive : oldSettings.indexedDrives) {
-        if (newFolded.contains(FileUtils::toNative(drive).toLower()))
-            continue;  // still indexed
-        ++removedFolders;
-        statusBar()->showMessage(
-            QStringLiteral("Removing '%1' from the index...")
-                .arg(drive));
-        if (watcher_) watcher_->removeWatch(drive);
-        purgeFolderFromIndex(drive);
-    }
-
-    // ---- ADDED folders: watch live, scan now, auto-extract ----
-    // v1.7.4 fix: a newly added folder was scanned but NEVER
-    // watched (addWatches ran once at startup only), so live
-    // changes in it went unnoticed until the next hourly scan.
-    // v1.7.24: the walks queue on the ScanPipelineController worker
-    // (FIFO) and each completion wakes extraction in
-    // onFolderScanFinished — no UI-thread scan, no processEvents.
-    for (const QString& drive : settings_.indexedDrives) {
-        if (oldFolded.contains(FileUtils::toNative(drive).toLower()))
-            continue;  // unchanged
-        if (settings_.monitorFileChanges && liveIndexingEnabled_ &&
-            watcher_ && !watcher_->isWatched(drive))
-            watcher_->addWatch(drive);
-        statusBar()->showMessage("Scanning " + drive + " ...");
-        scanPipeline_->startFolderScan(drive, currentScanParams());
-    }
-
-    if (removedFolders > 0) {
-        statusBar()->showMessage(
-            QStringLiteral("%1 folder%2 removed from the index — "
-                           "their files no longer appear in search")
-                .arg(removedFolders)
-                .arg(removedFolders == 1 ? "" : "s"), 6000);
-        // Drop rows from the removed folder out of the current
-        // result list immediately.
-        const QString currentQuery = searchBar_->text();
-        if (!currentQuery.isEmpty()) onSearch(currentQuery);
-    }
+    return true;
 }
 
 void MainWindow::onToggleTheme() {

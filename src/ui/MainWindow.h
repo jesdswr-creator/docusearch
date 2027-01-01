@@ -134,6 +134,7 @@ private slots:
     int purgeStaleRows(const QStringList& paths, const QString& context);
     void purgeNonIndexableRows();
     bool removeAndRebuildDatabase();
+    bool restoreDatabaseFromBackup(const QString& zipPath);
     void showWelcomeDialog();
     void showStatsAndHealth();
     HealthMetrics collectHealthMetrics() const;
@@ -145,7 +146,8 @@ private:
     void buildCentral();
     void buildStatusBar();
     void applyTheme();
-    void applyNewSettings(const AppSettings& s);
+    bool applyNewSettings(const AppSettings& s);
+    bool admitsIndexedPath(const QString& path) const;
     void loadSettings();
     void saveSettings();
     void refreshSavedSearches();
@@ -167,6 +169,7 @@ public:
     Q_INVOKABLE void updateIndexStats();
     void updateOcrStatusIndicator();
     void initializeSemanticSearch();
+    void loadAiSearchSettings();
     QString getExtractionStatusString();
 
     std::unique_ptr<Database>       db_;

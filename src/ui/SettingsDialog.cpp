@@ -25,6 +25,7 @@
 #include <QFileInfo>
 #include <QListWidget>
 #include <QSlider>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QDesktopServices>
 #include <QUrl>
@@ -169,13 +170,13 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     perfLay->setVerticalSpacing(10);
     perfLay->setContentsMargins(4, 12, 4, 12);
     threadsSpin_ = new QSpinBox(this);
-    threadsSpin_->setRange(1, 16);
+    threadsSpin_->setRange(1, 4);
     threadsSpin_->setValue(current_.maxWorkerThreads);
     // v1.7.11: this spinbox now REALLY sets the OCR worker pool size
     // (it was a placebo — the pool was hardcoded to 2 threads). The pool
     // is built once at startup, so be honest about when it applies.
     threadsSpin_->setToolTip(
-        "Number of OCR/extraction worker threads (1-4 used).\n"
+        "Maximum OCR workers (1-4, limited by system resources).\n"
         "Takes effect the next time Docu-Search starts.");
     cpuTargetSpin_ = new QSpinBox(this);
     cpuTargetSpin_->setRange(5, 95);
@@ -194,7 +195,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     lazyOcrCheck_->setChecked(current_.lazyOcrEnabled);
     lazyOcrCheck_->setVisible(false);
     hashFilesCheck_ = new QCheckBox(
-        "Compute file hashes during scanning (speeds up duplicate detection)",
+        "Compute file fingerprints during scanning (speeds up duplicate detection)",
         this);
     // This is a PRE-COMPUTE switch, not a feature switch.
     // Detect Duplicates now fingerprints its candidates itself when a
@@ -204,10 +205,9 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     // hunting for a setting that was never the reason duplicates were
     // being missed.
     hashFilesCheck_->setToolTip(
-        "Fingerprints files while scanning so Detect Duplicates is "
-        "instant.\nTurning this off only makes duplicate detection "
-        "slower - it still\ncompares file contents itself and will "
-        "still find every duplicate.");
+        "Fingerprints files while scanning so Detect Duplicates is faster."
+        "\nTurning this off skips pre-computation; Detect Duplicates still "
+        "fingerprints and verifies accessible candidate files.");
     hashFilesCheck_->setChecked(current_.hashLargeFiles);
     monitorCheck_ = new QCheckBox("Monitor indexed drives for live changes", this);
     monitorCheck_->setChecked(current_.monitorFileChanges);
@@ -321,73 +321,63 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
         }
     }
 
-    // Live caption: shows the REAL current value and updates while the
-    // user drags (see the valueChanged connects below).
-    auto* weightLbl = new QLabel(
-        QString("AI Weight: %1%   (40%% = balanced, 0%% = keyword only)")
-            .arg(weightVal), this);
+    auto* weightLbl = new QLabel(QString("AI additions: %1% (0% = keyword only)").arg(weightVal),this);
     searchLay->addWidget(weightLbl);
-
-    auto* weightSlider = new QSlider(Qt::Horizontal, this);
-    weightSlider->setRange(0, 100);
-    weightSlider->setValue(weightVal);
+    auto* weightSlider=new QSlider(Qt::Horizontal,this);
+    weightSlider->setRange(0,100); weightSlider->setValue(weightVal);
+    weightSlider->setToolTip("Controls how many AI-only matches can be added. Keyword result order is preserved.");
     searchLay->addWidget(weightSlider);
-
-    auto* threshLbl = new QLabel(QString("Minimum Similarity Threshold: %1%").arg(threshVal), this);
+    auto* threshLbl=new QLabel(QString("Minimum similarity: %1%").arg(threshVal),this);
     searchLay->addWidget(threshLbl);
-    auto* threshSlider = new QSlider(Qt::Horizontal, this);
-    threshSlider->setRange(0, 100);
-    threshSlider->setValue(threshVal);
+    auto* threshSlider=new QSlider(Qt::Horizontal,this);
+    threshSlider->setRange(0,100);threshSlider->setValue(threshVal);
+    threshSlider->setToolTip("Candidate similarity threshold. Additional relevance checks still apply to AI-only matches.");
     searchLay->addWidget(threshSlider);
-
-    auto* topkLbl = new QLabel("Maximum AI Results", this);
+    auto* topkLbl=new QLabel("Maximum AI Results",this);
     searchLay->addWidget(topkLbl);
-    auto* topkSpin = new QSpinBox(this);
-    topkSpin->setRange(5, 100);
-    topkSpin->setValue(topkVal);
+    auto* topkSpin=new QSpinBox(this);
+    topkSpin->setRange(5,100);topkSpin->setValue(topkVal);
     searchLay->addWidget(topkSpin);
+    auto* liveNote=new QLabel("AI search controls are saved immediately when changed.",this);
+    liveNote->setWordWrap(true);searchLay->addWidget(liveNote);
 
-    // Task 3 Fix D: Wire sliders to emit signals in real-time AND persist to DB.
-    // 1.7.1: the captions are now LIVE readouts — the threshold label used
-    // to freeze at its construction value and the weight caption never
-    // showed a number at all, so dragging looked like nothing was happening.
-    connect(weightSlider, &QSlider::valueChanged, this,
-        [this, weightLbl](int value) {
-            weightLbl->setText(
-                QString("AI Weight: %1%   (40%% = balanced, 0%% = keyword only)")
-                    .arg(value));
-            emit aiWeightChanged(value / 100.0f);
-            if (db_) {
-                sqlite3* raw = db_->raw();
-                if (raw) {
-                    QString sql = QString("UPDATE SemanticSettings SET value='%1' WHERE key='semantic_weight';").arg(value / 100.0f);
-                    sqlite3_exec(raw, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
-                }
+    const auto persist=[this](const char* key,const QString& value) {
+        if (!db_ || !db_->raw()) return false;
+        sqlite3_stmt* st=nullptr;
+        if (sqlite3_prepare_v2(db_->raw(),
+            "INSERT INTO SemanticSettings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            -1,&st,nullptr)!=SQLITE_OK) {sqlite3_finalize(st);return false;}
+        const auto bytes=value.toUtf8();
+        sqlite3_bind_text(st,1,key,-1,SQLITE_TRANSIENT);
+        sqlite3_bind_text(st,2,bytes.constData(),-1,SQLITE_TRANSIENT);
+        const bool ok=sqlite3_step(st)==SQLITE_DONE;
+        sqlite3_finalize(st);return ok;
+    };
+    connect(weightSlider,&QSlider::valueChanged,this,
+        [this,persist,weightSlider,weightLbl,previous=weightSlider->value()](int value) mutable {
+            if (!persist("semantic_weight",QString::number(value/100.0,'f',2))) {
+                const QSignalBlocker blocker(weightSlider);weightSlider->setValue(previous);
+                QMessageBox::warning(this,"AI Settings","Could not save the AI additions setting.");return;
             }
+            previous=value;weightLbl->setText(QString("AI additions: %1% (0% = keyword only)").arg(value));
+            emit aiWeightChanged(value/100.0f);
         });
-    connect(threshSlider, &QSlider::valueChanged, this,
-        [this, threshLbl](int value) {
-            threshLbl->setText(
-                QString("Minimum Similarity Threshold: %1%").arg(value));
-            emit aiThresholdChanged(value / 100.0f);
-            if (db_) {
-                sqlite3* raw = db_->raw();
-                if (raw) {
-                    QString sql = QString("UPDATE SemanticSettings SET value='%1' WHERE key='similarity_threshold';").arg(value / 100.0f);
-                    sqlite3_exec(raw, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
-                }
+    connect(threshSlider,&QSlider::valueChanged,this,
+        [this,persist,threshSlider,threshLbl,previous=threshSlider->value()](int value) mutable {
+            if (!persist("similarity_threshold",QString::number(value/100.0,'f',2))) {
+                const QSignalBlocker blocker(threshSlider);threshSlider->setValue(previous);
+                QMessageBox::warning(this,"AI Settings","Could not save the similarity setting.");return;
             }
+            previous=value;threshLbl->setText(QString("Minimum similarity: %1%").arg(value));
+            emit aiThresholdChanged(value/100.0f);
         });
-    connect(topkSpin, qOverload<int>(&QSpinBox::valueChanged), this,
-        [this](int value) {
-            emit aiTopKChanged(value);
-            if (db_) {
-                sqlite3* raw = db_->raw();
-                if (raw) {
-                    QString sql = QString("UPDATE SemanticSettings SET value='%1' WHERE key='top_k';").arg(value);
-                    sqlite3_exec(raw, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
-                }
+    connect(topkSpin,qOverload<int>(&QSpinBox::valueChanged),this,
+        [this,persist,topkSpin,previous=topkSpin->value()](int value) mutable {
+            if (!persist("top_k",QString::number(value))) {
+                const QSignalBlocker blocker(topkSpin);topkSpin->setValue(previous);
+                QMessageBox::warning(this,"AI Settings","Could not save the result limit.");return;
             }
+            previous=value;emit aiTopKChanged(value);
         });
 
     semLay->addWidget(searchGroup);
@@ -399,14 +389,14 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
         "Embeddings are generated automatically when documents are extracted.\n"
         "If you enabled semantic search AFTER documents were already indexed,\n"
         "click the button below to backfill embeddings for all existing documents.\n\n"
-        "Check the status bar for progress: 'Embedding documents: X/Y'.", this);
+        "Check the AI tooltip and the Embedded count for progress.", this);
     embLbl->setWordWrap(true);
     embLay->addWidget(embLbl);
 
     auto* embedAllBtn = new QPushButton("Generate AI Embeddings for All Documents", this);
     embedAllBtn->setToolTip(
         "Build AI embeddings for every indexed document that is missing one.\n"
-        "Runs in the background; progress appears in the status bar.");
+        "Runs in the background; see the AI tooltip and Embedded count.");
     embLay->addWidget(embedAllBtn);
 
     // Wire up the "Embed All" button to a signal that MainWindow will handle.
@@ -425,8 +415,8 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     auto* rebuildNote = new QLabel(
         "Embeddings created by older Docu-Search versions were computed\n"
         "from only the first ~500 characters of each document. Rebuilding\n"
-        "rebuilds the document embedding and up to 50 overlapping text chunks\n"
-        "results. Keyword search is NOT affected during the rebuild.", this);
+        "rebuilds each document embedding and up to 50 overlapping text chunks.\n"
+        "Keyword search is not affected during the rebuild.", this);
     rebuildNote->setWordWrap(true);
     embLay->addWidget(rebuildNote);
 
@@ -434,8 +424,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     rebuildBtn->setToolTip(
         "Deletes ALL stored AI embeddings and regenerates them from the\n"
         "indexed text, within the model and chunk limits. Use after upgrading,\n"
-        "or whenever AI results feel imprecise. Progress shows in the\n"
-        "status bar; large libraries take a while.");
+        "or whenever AI results feel imprecise. See the AI tooltip and Embedded count; large libraries take a while.");
     embLay->addWidget(rebuildBtn);
 
     connect(rebuildBtn, &QPushButton::clicked, this, [this]() {
@@ -446,7 +435,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
             "  - AI (semantic) results return gradually as the rebuild\n"
             "    progresses; keyword search is not affected.\n"
             "  - Large libraries can take from minutes to a few hours.\n"
-            "  - Progress is shown in the status bar.\n\n"
+            "  - Check the AI tooltip and Embedded count for progress.\n\n"
             "Continue?",
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes) return;
@@ -518,7 +507,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
         QDialogButtonBox::Ok | QDialogButtonBox::Apply | QDialogButtonBox::Cancel,
         this);
     outer->addWidget(btns);
-    connect(btns, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::accepted, this, [this] { emit settingsCommitRequested(result()); });
     connect(btns, &QDialogButtonBox::rejected, this, &QDialog::reject);
     // Apply button: emit settingsApplied so MainWindow can persist +
     // live-apply the new settings without closing the dialog.
@@ -698,11 +687,10 @@ void SettingsDialog::onDeleteSearch() {
         QMessageBox::Yes | QMessageBox::No);
     if (rc != QMessageBox::Yes) return;
 
-    if (repo_) {
-        const qint64 id = cur->data(kSearchIdRole).toLongLong();
-        if (id > 0) {
-            repo_->deleteSearch(id);
-        }
+    const qint64 id = cur->data(kSearchIdRole).toLongLong();
+    if (!repo_ || id<=0 || !repo_->deleteSearch(id)) {
+        QMessageBox::warning(this,"Delete Search","The saved search could not be deleted.");
+        return;
     }
     populateSavedSearches();
 }
@@ -735,19 +723,14 @@ void SettingsDialog::onRestoreNow() {
     if (path.isEmpty()) return;
     QMessageBox::StandardButton rc = QMessageBox::question(
         this, "Restore",
-        "Restoring will overwrite your current database.\n"
-        "The application must be restarted after restore.\n\n"
+        "Restoring will replace the current index, saved searches, tags, notes and AI settings.\n"
+        "Your files and configured folders are not changed.\n\n"
         "Continue?",
         QMessageBox::Yes | QMessageBox::No);
     if (rc != QMessageBox::Yes) return;
 
-    // We can't safely overwrite the .db file while Database holds it
-    // open. Emit a signal so MainWindow can:
-    //   1. Close the database
-    //   2. Let BackupManager overwrite the file
-    //   3. Reopen the database
-    //   4. Refresh the UI
-    // MainWindow will show the success/failure message.
+    // MainWindow owns the writer barrier and transaction. It closes this
+    // dialog only on success, so failure can be retried.
     emit restoreRequested(path);
 }
 

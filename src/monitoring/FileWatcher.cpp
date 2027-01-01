@@ -45,7 +45,9 @@ FileWatcher::~FileWatcher() { stop(); }
 
 bool FileWatcher::addWatch(const QString& rootDir) {
 #ifdef Q_OS_WIN
+    if (!FileUtils::isSafeTraversalRoot(rootDir) || !QFileInfo(rootDir).isDir()) return false;
     const QString native = QDir::toNativeSeparators(rootDir);
+    if (isWatched(native)) return true;
     const std::wstring w = native.toStdWString();
 
     HANDLE h = CreateFileW(
@@ -54,7 +56,7 @@ bool FileWatcher::addWatch(const QString& rootDir) {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         DS_ERROR("FileWatcher", QString("CreateFileW failed for %1: err=%2")
@@ -62,9 +64,17 @@ bool FileWatcher::addWatch(const QString& rootDir) {
         return false;
     }
 
+    BY_HANDLE_FILE_INFORMATION actual{};
+    if (!GetFileInformationByHandle(h,&actual) ||
+        (actual.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        return false;
+    }
+
     auto ctx = std::make_unique<WatchCtx>();
     ctx->dirHandle = h;
     ctx->overlapped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ctx->overlapped) { CloseHandle(h); return false; }
     ctx->buffer.resize(Constants::kFileWatcherBufferBytes);
     ctx->rootDir = native;
     ctx->stopping.store(false);
@@ -98,11 +108,12 @@ bool FileWatcher::removeWatch(const QString& rootDir) {
         if ((*it)->rootDir.compare(wanted, Qt::CaseInsensitive) != 0) continue;
         WatchCtx* ctx = it->get();
         ctx->stopping.store(true);
-        if (ctx->overlapped) SetEvent(ctx->overlapped);
         CancelIoEx(ctx->dirHandle, nullptr);
         if (ctx->thread && ctx->thread->isRunning()) {
             ctx->thread->quit();
-            ctx->thread->wait(2000);
+            // The thread must release its OVERLAPPED buffer before the
+            // context/handles can be destroyed.
+            ctx->thread->wait();
         }
         if (ctx->overlapped) CloseHandle(ctx->overlapped);
         if (ctx->dirHandle != INVALID_HANDLE_VALUE) CloseHandle(ctx->dirHandle);
@@ -134,13 +145,14 @@ void FileWatcher::stop() {
 #ifdef Q_OS_WIN
     for (auto& ctx : contexts_) {
         ctx->stopping.store(true);
-        if (ctx->overlapped) SetEvent(ctx->overlapped);
         CancelIoEx(ctx->dirHandle, nullptr);
     }
     for (auto& ctx : contexts_) {
         if (ctx->thread && ctx->thread->isRunning()) {
             ctx->thread->quit();
-            ctx->thread->wait(2000);
+            // The thread must release its OVERLAPPED buffer before the
+            // context/handles can be destroyed.
+            ctx->thread->wait();
         }
     }
     for (auto& ctx : contexts_) {
@@ -167,6 +179,7 @@ void FileWatcher::workerLoop(WatchCtx* ctx) {
     while (!ctx->stopping.load()) {
         DWORD bytesReturned = 0;
         ZeroMemory(ctx->buffer.data(), ctx->buffer.size());
+        ResetEvent(ov.hEvent);
 
         if (!ReadDirectoryChangesW(
                 ctx->dirHandle,
@@ -181,9 +194,20 @@ void FileWatcher::workerLoop(WatchCtx* ctx) {
             break;
         }
 
-        // Wait for completion
+        // Stop can race submission of this request. Cancel this exact
+        // OVERLAPPED and wait for its completion before freeing the
+        // stack/buffer (CancelIoEx alone is asynchronous).
+        if (ctx->stopping.load()) {
+            CancelIoEx(ctx->dirHandle,&ov);
+            GetOverlappedResult(ctx->dirHandle,&ov,&bytesReturned,TRUE);
+            break;
+        }
         DWORD waitRc = WaitForSingleObject(ov.hEvent, INFINITE);
-        if (ctx->stopping.load()) break;
+        if (ctx->stopping.load()) {
+            CancelIoEx(ctx->dirHandle,&ov);
+            GetOverlappedResult(ctx->dirHandle,&ov,&bytesReturned,TRUE);
+            break;
+        }
         if (waitRc != WAIT_OBJECT_0) continue;
 
         if (!GetOverlappedResult(ctx->dirHandle, &ov, &bytesReturned, FALSE)) {

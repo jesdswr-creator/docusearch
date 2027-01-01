@@ -148,6 +148,9 @@ public:
     // v1.7.4: purge every index row under a folder (Settings removal).
     // Returns the number of rows removed.
     static qint64 purgeFolderFromIndex(Database& db, const QString& folder);
+    // Reconcile only rows no longer within the complete retained scope.
+    // Return -1 on transaction failure; no source files are changed.
+    static qint64 reconcileIndexScope(Database& db, const ScanParams& scope);
 
     // v1.7.7: one-time cleanup of every row whose extension is not in
     // kIndexableExtensions. Prepared-once, 500-row batched commits

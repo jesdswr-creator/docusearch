@@ -554,11 +554,13 @@ bool FileRepository::deleteSearch(qint64 id) {
     sqlite3* raw = db_.raw();
     if (!raw) return false;
     sqlite3_stmt* s = nullptr;
-    sqlite3_prepare_v2(raw, "DELETE FROM SavedSearches WHERE id = ?1;", -1, &s, nullptr);
+    if (sqlite3_prepare_v2(raw, "DELETE FROM SavedSearches WHERE id = ?1;", -1, &s, nullptr)!=SQLITE_OK) {
+        sqlite3_finalize(s); return false;
+    }
     sqlite3_bind_int64(s, 1, id);
-    sqlite3_step(s);
+    const bool ok=sqlite3_step(s)==SQLITE_DONE && sqlite3_changes(raw)==1;
     sqlite3_finalize(s);
-    return true;
+    return ok;
 }
 
 QList<QPair<qint64, QString>> FileRepository::savedSearches() const {

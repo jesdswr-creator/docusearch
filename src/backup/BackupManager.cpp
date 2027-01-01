@@ -6,7 +6,7 @@
 //  - compressor exit codes and output size are verified (a finished
 //    QProcess is not a successful archive);
 //  - restore() expands into a same-volume temp dir, validates the
-//    SQLite header, then swaps atomically - a failed restore can no
+//    SQLite header, then copies transactionally - a failed restore can no
 //    longer destroy the live database and reopen a blank, schema-less
 //    file;
 //  - PowerShell paths are single-quote-escaped (an apostrophe in a
@@ -18,6 +18,7 @@
 #include "BackupManager.h"
 #include "../core/Logger.h"
 #include "../core/Constants.h"
+#include "../database/SqliteAtomicCopy.h"
 
 #include <QFile>
 #include <QDir>
@@ -164,7 +165,7 @@ QString BackupManager::backup(const QString& dbPath, const QString& backupDir) {
 }
 
 bool BackupManager::restore(const QString& backupFile, const QString& dbPath,
-                            QString* err) {
+                            QString* err, PrepareRestore prepare) {
     const auto fail = [err](const QString& why) {
         if (err) *err = why;
         DS_ERROR("Backup", "Restore failed: " + why);
@@ -204,6 +205,7 @@ bool BackupManager::restore(const QString& backupFile, const QString& dbPath,
     if (!proc.waitForFinished(
             compressorTimeoutMs(QFileInfo(backupFile).size()))) {
         proc.kill();
+        proc.waitForFinished(3000);
         discardTmp();
         return fail("archive extractor timeout");
     }
@@ -263,30 +265,41 @@ bool BackupManager::restore(const QString& backupFile, const QString& dbPath,
     if (check) sqlite3_close(check);
     if (!valid) return fail("database integrity check failed");
 
-    // Swap: clear the WAL sidecars, move the old file aside, move the
-    // new one in. Each step rolls the previous one back on failure, so
-    // a sharing violation (file still held open by a background
-    // worker) leaves the ORIGINAL database in place.
+    // The archive checksum and integrity were verified above. Apply any
+    // schema compatibility checks/migrations to the private staging DB,
+    // never to the live database until the candidate is ready.
+    if (prepare) {
+        QString prepareError;
+        if (!prepare(expandedDb, &prepareError))
+            return fail("backup schema is not compatible: " + prepareError);
+    }
+
     const QString dbFile = dbInfo.absoluteFilePath();
-    const QString bakFile = dbFile + QStringLiteral(".restore-bak");
-    for (const QString& side : { dbFile + QStringLiteral("-wal"),
-                                 dbFile + QStringLiteral("-shm") }) {
-        if (!QFile::remove(side))
-            DS_WARN("Backup", "Could not remove " + side);
+    const bool existing = QFileInfo::exists(dbFile);
+    // For a previously absent destination, create a staging copy and
+    // publish by rename only after success. For a live DB use SQLite's
+    // own transaction and do not remove/rename any database sidecars.
+    const QString targetPath = existing ? dbFile : temporary.filePath("restored-new.db");
+    sqlite3* source = nullptr;
+    sqlite3* target = nullptr;
+    std::string copyError;
+    bool copied = false;
+    if (sqlite3_open_v2(expandedDb.toUtf8().constData(), &source,
+                        SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK &&
+        sqlite3_open_v2(targetPath.toUtf8().constData(), &target,
+                        SQLITE_OPEN_READWRITE|SQLITE_OPEN_FULLMUTEX|
+                        (existing ? 0 : SQLITE_OPEN_CREATE), nullptr) == SQLITE_OK) {
+        sqlite3_busy_timeout(source, 500);
+        sqlite3_busy_timeout(target, 500);
+        copied = copySqliteSnapshot(target, source, compressorTimeoutMs(QFileInfo(expandedDb).size()), copyError);
+    } else {
+        copyError = "Cannot open snapshot or destination database";
     }
-    QFile::remove(bakFile);
-    if (QFileInfo::exists(dbFile) && !QFile::rename(dbFile, bakFile)) {
-        discardTmp();
-        return fail("database is still in use - close other windows "
-                    "and try again");
-    }
-    if (!QFile::rename(expandedDb, dbFile)) {
-        if (QFileInfo::exists(bakFile)) QFile::rename(bakFile, dbFile);
-        discardTmp();
-        return fail("could not move the restored database into place");
-    }
-    QFile::remove(bakFile);
-    discardTmp();
+    if (target) sqlite3_close(target);
+    if (source) sqlite3_close(source);
+    if (!copied) return fail(QString::fromStdString(copyError));
+    if (!existing && !QFile::rename(targetPath,dbFile))
+        return fail("destination appeared or could not be published");
     DS_INFO("Backup", "Restored: " + backupFile + " -> " + dbFile);
     return true;
 }

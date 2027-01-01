@@ -918,6 +918,56 @@ qint64 ScanPipelineController::purgeFolderFromIndex(Database& db,
     return ids.size();
 }
 
+qint64 ScanPipelineController::reconcileIndexScope(Database& db, const ScanParams& scope) {
+    sqlite3* raw=db.raw();
+    if (!raw || !sqlite3_get_autocommit(raw) ||
+        sqlite3_exec(raw,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)!=SQLITE_OK) return -1;
+    const auto rollback=[&]() { sqlite3_exec(raw,"ROLLBACK",nullptr,nullptr,nullptr); return qint64(-1); };
+    const auto excluded=normalizedExtSet(scope.excludedExtensions);
+    QList<qint64> ids;
+    sqlite3_stmt* query=nullptr;
+    if (sqlite3_prepare_v2(raw,"SELECT id,path,extension FROM Files",-1,&query,nullptr)!=SQLITE_OK)
+        { sqlite3_finalize(query); return rollback(); }
+    int rc;
+    while ((rc=sqlite3_step(query))==SQLITE_ROW) {
+        const auto* p=sqlite3_column_text(query,1);
+        const auto* e=sqlite3_column_text(query,2);
+        const QString path=QString::fromUtf8(reinterpret_cast<const char*>(p));
+        const QString ext=QString::fromUtf8(reinterpret_cast<const char*>(e)).toLower();
+        if (!FileUtils::isUnderAny(path,scope.folders) ||
+            FileUtils::isUnderAny(path,scope.excludedFolders) || excluded.contains(ext))
+            ids.append(sqlite3_column_int64(query,0));
+    }
+    sqlite3_finalize(query);
+    if (rc!=SQLITE_DONE) return rollback();
+    // Explicit child deletes also cover legacy orphan-prone relationships.
+    // No retained root's annotations are lost when a nested root is removed.
+    const char* deletes[]={
+        "DELETE FROM SearchIndex WHERE file_id=?1",
+        "DELETE FROM EmbeddingChunks WHERE file_id=?1",
+        "DELETE FROM BgeEmbeddings WHERE file_id=?1",
+        "DELETE FROM DocumentText WHERE file_id=?1",
+        "DELETE FROM Tags WHERE file_id=?1",
+        "DELETE FROM Notes WHERE file_id=?1",
+        "DELETE FROM IndexingLog WHERE file_id=?1",
+        "DELETE FROM Files WHERE id=?1"
+    };
+    for (const char* text:deletes) {
+        sqlite3_stmt* d=nullptr;
+        if (sqlite3_prepare_v2(raw,text,-1,&d,nullptr)!=SQLITE_OK) {
+            sqlite3_finalize(d);return rollback();
+        }
+        for(const qint64 id:ids) {
+            sqlite3_bind_int64(d,1,id);
+            if (sqlite3_step(d)!=SQLITE_DONE) {sqlite3_finalize(d);return rollback();}
+            sqlite3_reset(d);
+        }
+        sqlite3_finalize(d);
+    }
+    if (sqlite3_exec(raw,"COMMIT",nullptr,nullptr,nullptr)!=SQLITE_OK) return rollback();
+    return ids.size();
+}
+
 int ScanPipelineController::purgeNonIndexableRows(Database& db) {
     sqlite3* raw = db.raw();
     if (!raw) return 0;

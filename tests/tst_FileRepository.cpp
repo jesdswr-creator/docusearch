@@ -445,6 +445,7 @@ private slots:
         const qint64 id = repo->saveSearch("Temp", "foo");
         QVERIFY(repo->deleteSearch(id));
         QVERIFY(repo->savedSearches().isEmpty());
+        QVERIFY(!repo->deleteSearch(id)); // missing row is not success
     }
     void renameSearch_changesName() {
         std::unique_ptr<Database> db;

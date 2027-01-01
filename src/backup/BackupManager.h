@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <functional>
 
 namespace DocuSearch {
 
@@ -19,16 +20,12 @@ public:
     // "succeeding").
     QString backup(const QString& dbPath, const QString& backupDir);
 
-    // Restore from a backup file. The archive is expanded into a
-    // same-volume temp dir, the expanded database is validated (SQLite
-    // header) and only then atomically swapped in - on ANY failure the
-    // previous database file is left untouched (audit B2: the old flow
-    // deleted the live database first and re-opened a blank file when
-    // the expand failed). On success the caller must run
-    // Schema::initialize after reopening so backups taken by older
-    // builds migrate forward.
+    // Restore through SQLite's transactional backup API, not file replacement
+    // or WAL/SHM deletion. Optional preparation validates/migrates the
+    // isolated expanded DB before it may be copied into the live index.
+    using PrepareRestore = std::function<bool(const QString&, QString*)>;
     bool restore(const QString& backupFile, const QString& dbPath,
-                 QString* err = nullptr);
+                 QString* err = nullptr, PrepareRestore prepare = {});
 
     // List existing backups in the given directory.
     QStringList listBackups(const QString& backupDir) const;

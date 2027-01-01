@@ -43,13 +43,16 @@ bool isUnderAny(const QString& path, const QStringList& excludes) {
     // (forward slash). We compare case-insensitively because Windows paths
     // are case-insensitive and the cost is negligible for short strings.
     auto normalize = [](QString s) {
-        s = s.replace('\\', '/').toLower();
+        s = s.trimmed();
+        if (s.isEmpty()) return QString();
+        s = QDir::cleanPath(s.replace('\\', '/')).toLower();
         if (!s.endsWith('/')) s += '/';
         return s;
     };
     const QString n = normalize(QDir::toNativeSeparators(path));
     for (const auto& ex : excludes) {
-        if (n.startsWith(normalize(ex), Qt::CaseInsensitive)) return true;
+        const QString prefix=normalize(ex);
+        if (!prefix.isEmpty() && n.startsWith(prefix, Qt::CaseInsensitive)) return true;
     }
     return false;
 }

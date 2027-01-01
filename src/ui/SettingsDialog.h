@@ -32,15 +32,14 @@ signals:
     // to a slot that persists settings and reapplies them live, so the
     // user can keep the dialog open and see changes take effect.
     void settingsApplied(const AppSettings& s);
+    void settingsCommitRequested(const AppSettings& s);
 
-    // Emitted when the user restores a backup. MainWindow should close
-    // the database, let the restore overwrite the .db file, then reopen.
+    // Restore a validated snapshot transactionally; retain the old index on failure.
     void restoreRequested(const QString& backupZipPath);
 
     // v1.7.10: emitted when the user confirms "Remove Database (Reset)"
     // in the Backup & Restore tab. MainWindow must cancel running
-    // extraction/OCR, delete docusearch.db (+ -wal/-shm), reopen a fresh
-    // database, re-create the schema and re-scan the configured folders.
+    // extraction/OCR and transactionally clear indexed rows before rescanning.
     void removeDatabaseRequested();
 
     // Emitted when the user clicks "Embed All Documents Now" in the

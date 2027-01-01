@@ -23,7 +23,7 @@ for p, values in {
         'Docu-Search Preview %1 RC', 'QStringLiteral("Docu-Search"), titleBar_',
         'new QLabel("Docu-Search", brand)', 'Close Docu-Search?', 'Welcome to Docu-Search',
         'Docu-Search uses Windows.Media.Ocr', 'Then restart Docu-Search.',
-        'Database restored. Please restart Docu-Search.', 'About Docu-Search',
+        'Database restored successfully.', 'About Docu-Search',
         '>Docu-Search %1</h2>', 'Docu-Search_results.csv', 'not just Docu-Search'],
     "src/ui/SettingsDialog.cpp": ['Settings - Docu-Search',
         'next time Docu-Search starts', 'older Docu-Search versions'],

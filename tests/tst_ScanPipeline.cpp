@@ -237,6 +237,35 @@ private slots:
                         "WHERE filename='b.pdf';"), "needs_ocr");
     }
 
+    void settingsScopeReconcilePreservesRetainedOverlapAndRollsBack() {
+        QVERIFY(makeFile("nested/keep.pdf","keep"));
+        QVERIFY(makeFile("nested/skip.png","image"));
+        QVERIFY(makeFile("outside.pdf","out"));
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()})));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),3);
+        QVERIFY(exec("INSERT INTO Tags(file_id,tag) SELECT id,'kept' FROM Files;"));
+        QVERIFY(exec("INSERT INTO Notes(file_id,note) SELECT id,'note' FROM Files;"));
+        QVERIFY(exec("INSERT INTO DocumentText(file_id,extracted_text,char_count) SELECT id,'sample',6 FROM Files;"));
+        QVERIFY(exec("CREATE TRIGGER refuse_delete BEFORE DELETE ON Files BEGIN SELECT RAISE(ABORT,'test lock'); END;"));
+        auto scope=params({dataRoot()+"/nested"},false,{"png"});
+        QCOMPARE(ScanPipelineController::reconcileIndexScope(*db_,scope),qint64(-1));
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),3);
+        QCOMPARE(scalar("SELECT count(*) FROM Tags;"),3);
+        QCOMPARE(scalar("SELECT count(*) FROM DocumentText;"),3);
+        QVERIFY(exec("DROP TRIGGER refuse_delete;"));
+        QCOMPARE(ScanPipelineController::reconcileIndexScope(*db_,scope),qint64(2));
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),1);
+        QCOMPARE(textOf("SELECT filename FROM Files;"),QString("keep.pdf"));
+        QCOMPARE(scalar("SELECT count(*) FROM Tags;"),1);
+        QCOMPARE(scalar("SELECT count(*) FROM Notes;"),1);
+        QCOMPARE(scalar("SELECT count(*) FROM DocumentText;"),1);
+        QVERIFY(QFileInfo::exists(dataRoot()+"/outside.pdf"));
+        QVERIFY(QFileInfo::exists(dataRoot()+"/nested/skip.png"));
+        QCOMPARE(ScanPipelineController::reconcileIndexScope(*db_,scope),qint64(0));
+    }
+
     void autoScanChangedClearsOnlyDerivedRowsAndBackfillsHash() {
         QVERIFY(makeFile("changed.pdf","old body"));
         QVERIFY(ctrl_->startAutoScan(params({dataRoot()},true)));
