@@ -29,6 +29,10 @@
 
 #include <QtTest/QtTest>
 #include <QTemporaryDir>
+#include <QElapsedTimer>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -229,6 +233,115 @@ private slots:
         // ...and the untouched file keeps its state.
         QCOMPARE(textOf("SELECT ocr_status FROM Files "
                         "WHERE filename='b.pdf';"), "needs_ocr");
+    }
+
+    void autoScanChangedClearsOnlyDerivedRowsAndBackfillsHash() {
+        QVERIFY(makeFile("changed.pdf","old body"));
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()},true)));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        auto id=textOf("SELECT id FROM Files WHERE filename='changed.pdf';");
+        QVERIFY(!id.isEmpty());
+        QVERIFY(exec("UPDATE Files SET indexing_status='content_done',ocr_status='not_needed' WHERE id="+id+";"));
+        QVERIFY(exec("INSERT INTO DocumentText(file_id,extracted_text,char_count) VALUES("+id+",'old body',8);"));
+        QVERIFY(exec("INSERT INTO SearchIndex(filename,content,path,extension,file_id) SELECT filename,'old body',path,extension,id FROM Files WHERE id="+id+";"));
+        QVERIFY(exec("INSERT INTO BgeEmbeddings(file_id,embedding) VALUES("+id+",x'00');"));
+        QVERIFY(exec("INSERT INTO EmbeddingChunks(file_id,chunk_index,embedding) VALUES("+id+",0,x'00');"));
+        QVERIFY(exec("INSERT INTO Tags(file_id,tag) VALUES("+id+",'keep');"));
+        QVERIFY(exec("INSERT INTO Notes(file_id,note) VALUES("+id+",'keep note');"));
+        QVERIFY(changeFile("changed.pdf"," newer body"));
+        autoFired_=false;
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()},false)));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        QCOMPARE(lastAuto_.updatedFiles,1);
+        QCOMPARE(lastAuto_.rowsWritten,1);
+        QCOMPARE(lastAuto_.hashAttempts,0);
+        QCOMPARE(textOf("SELECT indexing_status FROM Files WHERE id="+id+";"),QString("metadata_only"));
+        QCOMPARE(textOf("SELECT hash FROM Files WHERE id="+id+";"),QString());
+        for(const auto& table:QStringList{"DocumentText","SearchIndex","BgeEmbeddings","EmbeddingChunks"})
+            QCOMPARE(scalar("SELECT count(*) FROM "+table+" WHERE file_id="+id+";"),0);
+        QCOMPARE(scalar("SELECT count(*) FROM Tags WHERE file_id="+id+";"),1);
+        QCOMPARE(scalar("SELECT count(*) FROM Notes WHERE file_id="+id+";"),1);
+        autoFired_=false;
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()},true)));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        QCOMPARE(lastAuto_.rowsWritten,1);
+        QCOMPARE(lastAuto_.hashAttempts,1);
+        QCOMPARE(lastAuto_.updatedFiles,0);
+        QCOMPARE(scalar("SELECT length(hash) FROM Files WHERE id="+id+";"),64);
+        QCOMPARE(textOf("SELECT indexing_status FROM Files WHERE id="+id+";"),QString("metadata_only"));
+    }
+
+    void autoScanPreservesExistingUnseenAndOfflineRoot() {
+        QVERIFY(makeFile("hidden.pdf","body"));
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()})));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+#ifdef Q_OS_WIN
+        const auto hiddenPath=QDir::toNativeSeparators(dataRoot()+"/hidden.pdf");
+        QVERIFY(SetFileAttributesW(reinterpret_cast<LPCWSTR>(hiddenPath.utf16()),FILE_ATTRIBUTE_HIDDEN));
+#endif
+        autoFired_=false;
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()})));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        QCOMPARE(lastAuto_.removedFiles,0);
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),1);
+#ifdef Q_OS_WIN
+        QVERIFY(SetFileAttributesW(reinterpret_cast<LPCWSTR>(hiddenPath.utf16()),FILE_ATTRIBUTE_NORMAL));
+#endif
+        const QString root=dataRoot(), offline=root+"_renamed";
+        QVERIFY(QDir().rename(root,offline));
+        autoFired_=false;
+        QVERIFY(ctrl_->startAutoScan(params({root})));
+        waitUntil([this]{return autoFired_;});
+        QVERIFY(autoFired_);
+        QCOMPARE(lastAuto_.unavailable,1);
+        QCOMPARE(lastAuto_.removedFiles,0);
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),1);
+        QVERIFY(QDir().rename(offline,root));
+    }
+
+    void representativeUnchangedRescanBenchmark() {
+        constexpr int N=1000;
+        const QByteArray body(4096,'A');
+        for(int i=0;i<N;++i) QVERIFY(makeFile(QString("f%1.pdf").arg(i),body));
+        QVERIFY(ctrl_->startAutoScan(params({dataRoot()},true)));
+        waitUntil([this]{return autoFired_;},120000);
+        QVERIFY(autoFired_);
+        QCOMPARE(scalar("SELECT count(*) FROM Files;"),N);
+        QCOMPARE(scalar("SELECT count(*) FROM Files WHERE length(hash)=64;"),N);
+        QVERIFY(exec("CREATE TABLE ScanWrites(n INTEGER);"));
+        QVERIFY(exec("CREATE TRIGGER CountScanWrites AFTER UPDATE ON Files BEGIN INSERT INTO ScanWrites VALUES(1); END;"));
+        auto cpuMs=[]()->qint64 {
+#ifdef Q_OS_WIN
+            FILETIME c,e,k,u;
+            if(!GetProcessTimes(GetCurrentProcess(),&c,&e,&k,&u)) return -1;
+            const auto v=[](FILETIME x){return (quint64(x.dwHighDateTime)<<32)|x.dwLowDateTime;};
+            return qint64((v(k)+v(u))/10000);
+#else
+            return -1;
+#endif
+        };
+        const bool baseline=qEnvironmentVariableIsSet("DOCUSEARCH_SCAN_BASELINE");
+        for(int pass=0;pass<3;++pass) {
+            QVERIFY(exec("DELETE FROM ScanWrites;"));
+            autoFired_=false;
+            const auto cpuStart=cpuMs();QElapsedTimer timer;timer.start();
+            QVERIFY(ctrl_->startAutoScan(params({dataRoot()},true)));
+            waitUntil([this]{return autoFired_;},120000);
+            QVERIFY(autoFired_);
+            const auto elapsed=timer.elapsed(), cpu=cpuMs()-cpuStart;
+            const auto writes=scalar("SELECT count(*) FROM ScanWrites;");
+            qInfo().noquote()<<QString("SCAN_BENCH baseline=%1 pass=%2 files=%3 writes=%4 hash_attempts=%5 elapsed_ms=%6 cpu_ms=%7")
+                .arg(baseline).arg(pass+1).arg(N).arg(writes).arg(lastAuto_.hashAttempts).arg(elapsed).arg(cpu);
+            QCOMPARE(writes,baseline?N:0);
+            QCOMPARE(lastAuto_.hashAttempts,0);
+            QCOMPARE(lastAuto_.updatedFiles,0);
+            QCOMPARE(scalar("SELECT count(*) FROM Files;"),N);
+        }
     }
 
     void autoScanPrunesGoneFilesIncludingChunks() {

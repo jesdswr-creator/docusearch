@@ -66,7 +66,10 @@ namespace DocuSearch {
 class Database;
 
 struct ScanStats {
-    int newFiles     = 0;   // rows inserted (folderScan: files indexed)
+    int newFiles     = 0;   // rows actually inserted
+    int acceptedFiles= 0;   // folder scan eligible candidates
+    int rowsWritten  = 0;   // inserts, changed rows, hash-only updates
+    int hashAttempts = 0;   // actual fingerprint reads attempted
     int updatedFiles = 0;   // rows re-queued (changed files)
     int removedFiles = 0;   // rows pruned (auto-scan pass 2)
     int unavailable  = 0;   // folders skipped (offline roots)
