@@ -133,6 +133,11 @@ add_test(NAME tst_AiStatusPresentation COMMAND tst_AiStatusPresentation)
 add_executable(tst_IndexReset tst_IndexReset.cpp)
 target_link_libraries(tst_IndexReset PRIVATE SQLite::SQLite3)
 add_test(NAME tst_IndexReset COMMAND tst_IndexReset)
+add_executable(tst_WelcomePolicy tst_WelcomePolicy.cpp)
+add_test(NAME tst_WelcomePolicy COMMAND tst_WelcomePolicy)
+add_executable(tst_WelcomeSettings tst_WelcomeSettings.cpp)
+target_link_libraries(tst_WelcomeSettings PRIVATE Qt6::Test Qt6::Core)
+add_test(NAME tst_WelcomeSettings COMMAND tst_WelcomeSettings)
 target_link_libraries(tst_Wiring PRIVATE Qt6::Concurrent)
 
 # ---- Scan pipeline tests (v1.7.24) -------------------------------------

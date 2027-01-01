@@ -207,8 +207,9 @@ static int keywordMatchCount(sqlite3* raw, qint64 fileId,
 // ============================================================
 // Constructor / destructor
 // ============================================================
-MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
-    : QMainWindow(parent) {
+MainWindow::MainWindow(std::unique_ptr<Database> preopened,
+                       bool offerFirstLaunchWelcome, QWidget* parent)
+    : QMainWindow(parent), firstLaunchWelcomePending_(offerFirstLaunchWelcome) {
 
     // v1.7.4: The splash screen is visible while this constructor runs, but
     // app.exec() has not started yet — nothing animates unless we pump the
@@ -744,19 +745,8 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
 
     statusBar()->showMessage("Ready. Click 'Add Folder' to begin indexing documents.");
 
-    // ── v1.7.17: FIRST-RUN WELCOME ──
-    // A brand-new library shows an empty search page — no hint that the
-    // next step is adding a folder, and no hint that AI search arrives
-    // LATER than keyword search. On the very first launch a welcome
-    // dialog appears (deferred ~700 ms so the window paints first):
-    // it offers the Add-Folder action up front and honestly explains
-    // the pipeline: indexing fast -> keyword search immediately,
-    // extraction + AI embedding take time -> full AI once embedded.
-    if (!settings_.welcomeDone) {
-        QTimer::singleShot(700, this, [this]() {
-            if (!settings_.welcomeDone) showWelcomeDialog();
-        });
-    }
+    // The first-launch dialog is scheduled in showEvent, after the
+    // splash hands off to a genuinely visible main window.
 
     // NOTE: Auto-extract on startup is DISABLED to prevent crashes.
     // Extraction only happens after Add Folder or manual Extract button click.
@@ -1112,6 +1102,15 @@ void MainWindow::showEvent(QShowEvent* e) {
 #else
     Q_UNUSED(e)
 #endif
+    if (firstLaunchWelcomePending_ && !firstLaunchWelcomeScheduled_) {
+        firstLaunchWelcomeScheduled_ = true;
+        QTimer::singleShot(700, this, [this]() {
+            firstLaunchWelcomeScheduled_ = false;
+            if (!isVisible() || isMinimized() || !firstLaunchWelcomePending_) return;
+            firstLaunchWelcomePending_ = false;
+            showWelcomeDialog();
+        });
+    }
 }
 
 // Keep the maximize button's icon/tooltip in sync with the real window
@@ -2413,130 +2412,51 @@ void MainWindow::openFile(const QString& path) {
 // ============================================================
 
 // ============================================================
-// v1.7.17: FIRST-RUN WELCOME — onboarding + honest expectations
-// ============================================================
-// The first launch used to drop the user on an empty search page with
-// only a status-bar hint. This dialog does three things:
-//   1. Makes the next action obvious: add your first folder.
-//   2. Sets expectations BEFORE the user wonders whether something is
-//      broken: indexing finishes in seconds and keyword search works
-//      immediately, while extraction + AI embedding keep running in
-//      the background — full AI search by meaning arrives as vectors
-//      complete (the Extracted / Embedded badges show the progress).
-//   3. Runs ONCE: welcomeDone is persisted the moment the dialog is
-//      answered, whichever button was used.
+// First launch only: plain guidance about background search coverage.
 void MainWindow::showWelcomeDialog() {
-    if (settings_.welcomeDone) return;
+    // showEvent consumes the one-time startup decision before entering
+    // this method; legacy or already-handled profiles never reach here.
+    settings_.welcomeDone = true;
+    Config::instance().recordWelcomeShown();
 
     QDialog dlg(this);
-    dlg.setWindowTitle(QStringLiteral("Welcome to DocuSearch"));
-    dlg.setMinimumWidth(500);
+    dlg.setWindowTitle(tr("Welcome to Docu-Search"));
+    dlg.setMinimumWidth(460);
     auto* v = new QVBoxLayout(&dlg);
     v->setContentsMargins(24, 22, 24, 18);
-    v->setSpacing(8);
+    v->setSpacing(14);
 
-    const SystemProfile profile = SystemProfiler::instance()->profile();
-    auto* tierLine = new QLabel(
-        QStringLiteral("Detected: %1 · %2 GB RAM · %3 cores%4")
-            .arg(SystemProfiler::tierName(profile.tier))
-            .arg(profile.totalRAM / (1LL << 30))
-            .arg(profile.cpuCores)
-            .arg(profile.hasSSD ? QStringLiteral(" · SSD") : QStringLiteral(" · HDD")),
-        &dlg);
-    tierLine->setWordWrap(true);
-    v->addWidget(tierLine);
-
-    auto* head = new QLabel(QStringLiteral("Welcome to DocuSearch"), &dlg);
+    auto* head = new QLabel(tr("Welcome to Docu-Search"), &dlg);
     head->setStyleSheet(QStringLiteral(
         "font-size:19px; font-weight:800; background:transparent; color:%1;")
         .arg(Theme::active().primaryStrong));
     v->addWidget(head);
 
-    auto* sub = new QLabel(
-        QStringLiteral("Add your first folder to build your searchable library."),
-        &dlg);
-    sub->setWordWrap(true);
-    v->addWidget(sub);
-    v->addSpacing(6);
-
-    // ---- The pipeline, explained honestly (dot + head + one-liner) ----
-    struct Step { QColor dot; QString head; QString body; };
-    const QColor primary = Theme::active().primary;
-    const QList<Step> steps = {
-        { QColor("#10b981"),
-          QStringLiteral("Indexing — fast"),
-          QStringLiteral("Your files are discovered and listed within "
-                         "seconds of adding a folder.") },
-        { primary,
-          QStringLiteral("Keyword search — works right away"),
-          QStringLiteral("Search by file name immediately; full-text "
-                         "results keep filling in as text extraction "
-                         "progresses automatically.") },
-        { QColor("#8b5cf6"),
-          QStringLiteral("Extraction + AI embedding — takes time"),
-          QStringLiteral("DocuSearch reads every file (OCR included) and "
-                         "builds AI vectors in the background. Full AI "
-                         "search by meaning turns on as embedding "
-                         "completes — the Extracted / Embedded badges in "
-                         "the top-right show the progress.") },
-    };
-    for (const Step& s : steps) {
-        auto* rowW = new QWidget(&dlg);
-        auto* h = new QHBoxLayout(rowW);
-        h->setContentsMargins(0, 2, 0, 2);
-        h->setSpacing(10);
-        auto* dot = new QLabel(rowW);
-        dot->setFixedSize(12, 12);
-        dot->setStyleSheet(QStringLiteral(
-            "background:%1; border-radius:6px; min-width:12px; max-width:12px;")
-            .arg(s.dot.name()));
-        dot->setAlignment(Qt::AlignVCenter | Qt::AlignHCenter);
-        h->addWidget(dot, 0, Qt::AlignTop);
-
-        auto* txt = new QLabel(
-            QStringLiteral("<b>%1</b><br>%2").arg(s.head, s.body), rowW);
-        txt->setWordWrap(true);
-        txt->setTextFormat(Qt::RichText);
-        h->addWidget(txt, 1);
-        v->addWidget(rowW);
-    }
-    v->addSpacing(4);
-
-    auto* foot = new QLabel(
-        QStringLiteral("You can add more folders any time from the Search bar."),
-        &dlg);
-    foot->setStyleSheet(QStringLiteral(
-        "font-size:11px; background:transparent; color:%1;")
-        .arg(Theme::active().muted));
-    v->addWidget(foot);
-    v->addSpacing(6);
+    auto* body = new QLabel(tr(
+        "Add a folder to start building your searchable library.\n\n"
+        "Docu-Search discovers and indexes file names first. Searches inside files "
+        "improve as text is extracted and scanned pages and images are processed by OCR. "
+        "With AI enabled and available, meaning-based matches become more useful as the AI index grows.\n\n"
+        "You can continue using your computer while this work runs in the background. "
+        "Allow processing to finish for the fullest results. The Extracted and Embedded counts show progress."
+    ), &dlg);
+    body->setWordWrap(true);
+    body->setTextFormat(Qt::PlainText);
+    v->addWidget(body);
 
     auto* row = new QHBoxLayout();
     row->addStretch();
-    auto* laterBtn = new QPushButton(QStringLiteral("I'll add a folder later"), &dlg);
-    laterBtn->setObjectName(QStringLiteral("secondaryBtn"));
-    auto* addBtn   = new QPushButton(QStringLiteral("Add my first folder"), &dlg);
-    addBtn->setObjectName(QStringLiteral("primaryBtn"));
-    addBtn->setDefault(true);
-    row->addWidget(laterBtn);
-    row->addWidget(addBtn);
+    auto* later = new QPushButton(tr("Later"), &dlg);
+    later->setObjectName(QStringLiteral("secondaryBtn"));
+    auto* add = new QPushButton(tr("Add a folder"), &dlg);
+    add->setObjectName(QStringLiteral("primaryBtn"));
+    add->setDefault(true);
+    row->addWidget(later);
+    row->addWidget(add);
     v->addLayout(row);
-
-    bool addChosen = false;
-    connect(addBtn, &QPushButton::clicked, &dlg, [&]() {
-        addChosen = true;
-        dlg.accept();
-    });
-    connect(laterBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
-
-    dlg.exec();
-
-    // One-time by design: whichever way the dialog closes (button or X),
-    // onboarding is complete and never interrupts a launch again.
-    settings_.welcomeDone = true;
-    Config::instance().save(settings_);
-
-    if (addChosen) onAddFolder();   // straight into the folder picker
+    connect(add, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(later, &QPushButton::clicked, &dlg, &QDialog::reject);
+    if (dlg.exec() == QDialog::Accepted) onAddFolder();
 }
 
 void MainWindow::refreshMemoryStatus() {

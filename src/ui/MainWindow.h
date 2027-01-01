@@ -65,6 +65,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(std::unique_ptr<Database> preopened,
+                        bool offerFirstLaunchWelcome = false,
                         QWidget* parent = nullptr);
     ~MainWindow() override;
 
@@ -138,6 +139,8 @@ private slots:
     HealthMetrics collectHealthMetrics() const;
 
 private:
+    bool firstLaunchWelcomePending_ = false;
+    bool firstLaunchWelcomeScheduled_ = false;
     void buildTitleBar();
     void buildCentral();
     void buildStatusBar();

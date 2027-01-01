@@ -23,6 +23,9 @@ public:
     // Load from QSettings. Safe to call multiple times.
     AppSettings load() const;
     void save(const AppSettings& s);
+    // Snapshot first-launch evidence before creating the SQLite database.
+    bool prepareFirstLaunchWelcome(bool existingDatabase);
+    void recordWelcomeShown();
 
     // Convenience accessors
     QString dataDir() const;          // %APPDATA%/DocuSearch

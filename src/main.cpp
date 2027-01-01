@@ -237,10 +237,12 @@ int main(int argc, char* argv[]) {
     auto startup = std::make_shared<StartupDb>();
     startup->db = std::make_unique<DocuSearch::Database>();
     const QString dbPath = DocuSearch::Config::instance().dbPath();
+    // Capture before the background open creates the database.
+    const bool offerWelcome = Config::instance().prepareFirstLaunchWelcome(QFileInfo::exists(dbPath));
 
     auto* dbWatch = new QFutureWatcher<void>(&app);
     QObject::connect(dbWatch, &QFutureWatcher<void>::finished, &app,
-        [&app, &w, &splash, &splashClock, &showWindowAndDropSplash, startup, dbWatch]() {
+        [&app, &w, &splash, &splashClock, &showWindowAndDropSplash, startup, dbWatch, offerWelcome]() {
             dbWatch->deleteLater();
             if (!startup->db || !startup->db->isOpen() || !startup->error.isEmpty()) {
                 const QString err = startup->error.isEmpty()
@@ -263,7 +265,7 @@ int main(int argc, char* argv[]) {
             ctorClock.start();
             try {
                 w = std::make_unique<DocuSearch::MainWindow>(
-                        std::move(startup->db));
+                        std::move(startup->db), offerWelcome);
             } catch (const std::exception& e) {
                 DS_ERROR("App", QString("MainWindow construction failed: %1")
                                     .arg(e.what()));

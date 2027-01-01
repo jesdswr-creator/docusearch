@@ -6,6 +6,7 @@
 #include "Constants.h"
 #include "TierConfig.h"
 #include "Logger.h"
+#include "WelcomeSettings.h"
 
 #include <QSettings>
 #include <QStandardPaths>
@@ -70,6 +71,23 @@ AppSettings Config::load() const {
     return s;
 }
 
+bool Config::prepareFirstLaunchWelcome(bool existingDatabase) {
+    // Only inspect keys from this user/profile, not system fallback keys.
+    QSettings user(QSettings::IniFormat, QSettings::UserScope,
+                   Constants::kOrgName, Constants::kAppName);
+    user.setFallbacksEnabled(false);
+    const bool offer = prepareWelcomeForProfile(user, existingDatabase);
+    if (user.status() != QSettings::NoError)
+        DS_WARN("Config", "First-launch setting could not be read or saved.");
+    settings_->sync();
+    return offer;
+}
+
+void Config::recordWelcomeShown() {
+    if (!markWelcomeHandled(*settings_))
+        DS_WARN("Config", "First-launch guidance marker could not be saved.");
+}
+
 void Config::save(const AppSettings& s) {
     settings_->setValue("indexedDrives",        s.indexedDrives);
     settings_->setValue("excludedFolders",      s.excludedFolders);
@@ -86,7 +104,9 @@ void Config::save(const AppSettings& s) {
     settings_->setValue("ocrLanguage",          s.ocrLanguage);
     settings_->setValue("firstRunDone",         s.firstRunDone);
     settings_->setValue("junkTextAuditDone",    s.junkTextAuditDone);
-    settings_->setValue("welcomeDone",          s.welcomeDone);
+    settings_->setValue("welcomeDone",
+                         retainWelcomeHandled(settings_->value("welcomeDone", false).toBool(),
+                                              s.welcomeDone));
     settings_->setValue("closeConfirmAsk",      s.closeConfirmAsk);
     settings_->sync();
     emit settingsChanged(s);
