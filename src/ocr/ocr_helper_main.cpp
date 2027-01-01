@@ -243,7 +243,7 @@ int wmain(int argc, wchar_t* argv[]) {
         std::cerr << "[OCR] No OCR language packs are installed." << std::endl;
         std::cerr << "[OCR] Install via: Settings > Time & Language > Language" << std::endl;
         std::cerr << "[OCR]   > Add a language > Optical character recognition." << std::endl;
-        std::cerr << "[OCR] Then restart DocuSearch." << std::endl;
+        std::cerr << "[OCR] Then restart Docu-Search." << std::endl;
         uninit_apartment();
         return 1;
     }

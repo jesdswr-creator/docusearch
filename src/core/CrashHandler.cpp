@@ -92,12 +92,12 @@ LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
     // Use MessageBoxW directly (not QMessageBox) because Qt event loop
     // may be in a bad state at this point.
     const std::wstring msg =
-        L"DocuSearch has crashed.\n\n"
+        L"Docu-Search has crashed.\n\n"
         L"A crash dump has been written to:\n" + widePath +
         L"\n\n"
         L"Please send this file to the developer for diagnosis.\n"
         L"The application will now close.";
-    MessageBoxW(nullptr, msg.c_str(), L"DocuSearch Crashed",
+    MessageBoxW(nullptr, msg.c_str(), L"Docu-Search Crashed",
                 MB_OK | MB_ICONERROR);
 
     // 5. Let the OS terminate the process.

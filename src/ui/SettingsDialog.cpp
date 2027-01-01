@@ -65,7 +65,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
                                Database* db,
                                QWidget* parent)
     : QDialog(parent), current_(current), repo_(repo), db_(db) {
-    setWindowTitle("Settings - DocuSearch");
+    setWindowTitle("Settings - Docu-Search");
     // Size relative to the screen actually shown on: the old fixed
     // 780x640 minimum overflowed short displays and crushed the tab bar.
     const QRect scr = (screen()
@@ -176,7 +176,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     // is built once at startup, so be honest about when it applies.
     threadsSpin_->setToolTip(
         "Number of OCR/extraction worker threads (1-4 used).\n"
-        "Takes effect the next time DocuSearch starts.");
+        "Takes effect the next time Docu-Search starts.");
     cpuTargetSpin_ = new QSpinBox(this);
     cpuTargetSpin_->setRange(5, 95);
     cpuTargetSpin_->setValue(current_.cpuTargetPct);
@@ -423,7 +423,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     // embedding and lets the standard backfill recompute them from the
     // full document text (up to 512 tokens), sharpening AI results.
     auto* rebuildNote = new QLabel(
-        "Embeddings created by older DocuSearch versions were computed\n"
+        "Embeddings created by older Docu-Search versions were computed\n"
         "from only the first ~500 characters of each document. Rebuilding\n"
         "rebuilds the document embedding and up to 50 overlapping text chunks\n"
         "results. Keyword search is NOT affected during the rebuild.", this);

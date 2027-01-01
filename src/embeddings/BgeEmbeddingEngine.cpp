@@ -134,7 +134,7 @@ bool BgeEmbeddingEngine::initialize(const QString& modelPath) {
         return false;
     }
 #else
-    DS_WARN("BGE", "DocuSearch was built without ONNX Runtime support — "
+    DS_WARN("BGE", "Docu-Search was built without ONNX Runtime support — "
                    "semantic search is unavailable.");
     (void)modelPath;
     return false;

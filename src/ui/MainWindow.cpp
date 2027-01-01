@@ -229,7 +229,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
 
     setWindowTitle(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE")
         ? QStringLiteral("Docu-Search Preview R5c (1.7.26 base) — Offline Document Search")
-        : QString("%1 %2 - Offline Document Search").arg(Constants::kAppName, Constants::kAppVersion));
+        : QString("%1 %2 - Offline Document Search").arg(Constants::kAppDisplayName, Constants::kAppVersion));
 
     // Frameless window so our custom title bar replaces the native one.
     Qt::WindowFlags flags = windowFlags();
@@ -925,17 +925,17 @@ void MainWindow::closeEvent(QCloseEvent* e) {
         if (ocrPool_ && ocrWorkOutstanding()) busy << "OCR";
 
         QDialog dlg(this);
-        dlg.setWindowTitle(QStringLiteral("Close DocuSearch?"));
+        dlg.setWindowTitle(QStringLiteral("Close Docu-Search?"));
         dlg.setMinimumWidth(440);
         auto* v = new QVBoxLayout(&dlg);
         v->setSpacing(10);
 
         auto* msg = new QLabel(
             QStringLiteral(
-                "Close DocuSearch now?\n\n"
+                "Close Docu-Search now?\n\n"
                 "Closing is safe: your library is saved, and indexing, "
                 "extraction and AI embedding resume automatically the next "
-                "time you open DocuSearch."),
+                "time you open Docu-Search."),
             &dlg);
         msg->setWordWrap(true);
         v->addWidget(msg);
@@ -1157,7 +1157,7 @@ void MainWindow::buildTitleBar() {
     h->addWidget(appLogoLbl_);
 
     // Title text: "DocuSearch" (bold). No version subtitle — keep it minimal.
-    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5c") : QStringLiteral("DocuSearch"), titleBar_);
+    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5c") : QStringLiteral("Docu-Search"), titleBar_);
     titleBarText_->setObjectName("titleBarText");
     h->addWidget(titleBarText_);
 
@@ -1236,7 +1236,7 @@ void MainWindow::buildCentral() {
     auto* brandLay = new QHBoxLayout(brand);
     brandLay->setContentsMargins(0, 0, 2, 0);
     brandLay->setSpacing(0);
-    auto* brandName = new QLabel("DocuSearch", brand);
+    auto* brandName = new QLabel("Docu-Search", brand);
     brandName->setObjectName("brandName");
     brandLay->addWidget(brandName);
     menuBarLay->addWidget(brand);
@@ -3271,12 +3271,12 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
                   "Click an image or scanned PDF's OCR button to extract text.";
         } else {
             msg = "OCR is not set up.\n\n"
-                  "DocuSearch uses Windows.Media.Ocr, which is built into\n"
+                  "Docu-Search uses Windows.Media.Ocr, which is built into\n"
                   "Windows 10/11. To enable OCR, install at least one OCR\n"
                   "language pack:\n\n"
                   "  Settings > Time & Language > Language >\n"
                   "    Add a language > Optical character recognition\n\n"
-                  "Then restart DocuSearch. No DLLs to download, no scripts\n"
+                  "Then restart Docu-Search. No DLLs to download, no scripts\n"
                   "to run — Windows itself provides the OCR engine.";
         }
         QMessageBox::information(this, "OCR Status", msg);
@@ -4005,7 +4005,7 @@ void MainWindow::onOpenSettings() {
 
                 if (ok) {
                     statusBar()->showMessage(
-                        "Database restored. Please restart DocuSearch.",
+                        "Database restored. Please restart Docu-Search.",
                         8000);
                     updateIndexStats();
                     refreshSavedSearches();
@@ -4236,9 +4236,9 @@ void MainWindow::onToggleTheme() {
 
 void MainWindow::onAbout() {
     try {
-        QMessageBox::about(this, "About DocuSearch",
+        QMessageBox::about(this, "About Docu-Search",
             QString("<div style='text-align:center;'>"
-                    "<h2 style='color:#2563eb;'>DocuSearch %1</h2>"
+                    "<h2 style='color:#2563eb;'>Docu-Search %1</h2>"
                     "<p>Offline Intelligent Document Search &amp; OCR System</p>"
                     "<p>Completely offline. No cloud. No telemetry.</p>"
                     "<hr>"
@@ -4255,7 +4255,7 @@ void MainWindow::onExportCsv() {
     QString path;
     try {
         path = QFileDialog::getSaveFileName(
-            this, "Export results as CSV", "docusearch_results.csv", "CSV (*.csv)");
+            this, "Export results as CSV", "Docu-Search_results.csv", "CSV (*.csv)");
     } catch (...) {
         return;
     }

@@ -151,7 +151,7 @@ def build():
 
     # ── Wordmark ─────────────────────────────────────────────────
     f_word = _load_font(74, bold=True)
-    word = "DocuSearch"
+    word = "Docu-Search"
     wb = d.textbbox((0, 0), word, font=f_word)
     wy = uy_top + underlay + 42
     d.text((card_cx - (wb[2] - wb[0]) // 2, wy), word,

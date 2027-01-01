@@ -49,13 +49,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "DocuSearch"
-            VALUE "FileDescription",  "DocuSearch - Offline Document Search & OCR"
+            VALUE "CompanyName",      "Docu-Search"
+            VALUE "FileDescription",  "Docu-Search - Offline Document Search & OCR"
             VALUE "FileVersion",      VER_FILE_STR
             VALUE "InternalName",     "DocuSearch"
             VALUE "LegalCopyright",   "Copyright (c) 2026 DocuSearch. MIT-style license."
             VALUE "OriginalFilename", "DocuSearch.exe"
-            VALUE "ProductName",      "DocuSearch"
+            VALUE "ProductName",      "Docu-Search"
             VALUE "ProductVersion",   VER_FILE_STR
             VALUE "Comments",         "Completely offline intelligent document search & OCR system for Windows 11."
         END

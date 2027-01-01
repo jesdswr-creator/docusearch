@@ -223,7 +223,7 @@ private:
         mi.cbSize = sizeof(mi);
         HWND hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            kClassName, L"DocuSearch", WS_POPUP,
+            kClassName, L"Docu-Search", WS_POPUP,
             0, 0, kSplashW, kSplashH,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!hwnd) {

@@ -60,6 +60,7 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     app.setApplicationName(Constants::kAppName);
+    app.setApplicationDisplayName(Constants::kAppDisplayName);
     app.setApplicationVersion(Constants::kAppVersion);
     app.setOrganizationName(Constants::kOrgName);
     app.setOrganizationDomain(Constants::kOrgDomain);
@@ -106,9 +107,9 @@ int main(int argc, char* argv[]) {
         anotherInstance = true;
     }
     if (anotherInstance) {
-        QMessageBox::warning(nullptr, QStringLiteral("DocuSearch"),
-            QStringLiteral("DocuSearch is already running.\n\n"
-                           "Close the other DocuSearch window (it may be "
+        QMessageBox::warning(nullptr, QStringLiteral("Docu-Search"),
+            QStringLiteral("Docu-Search is already running.\n\n"
+                           "Close the other Docu-Search window (it may be "
                            "minimized to the taskbar) and try again."));
         delete instanceGuard;
         return 0;

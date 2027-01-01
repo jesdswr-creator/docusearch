@@ -183,7 +183,7 @@ inline void renderSplashFrame(QPainter& p, qint64 elapsedMs,
         p.setFont(title);
         p.drawText(QRectF(card.left() + 96, card.top() + 30,
                           card.width() - 120, 46),
-                   Qt::AlignLeft | Qt::AlignVCenter, "DocuSearch");
+                   Qt::AlignLeft | Qt::AlignVCenter, "Docu-Search");
 
         p.setPen(m_colors.muted);
         QFont sub = p.font();

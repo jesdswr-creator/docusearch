@@ -33,6 +33,8 @@
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <?define ProductName       = "DocuSearch" ?>
+  <!-- Display text only; ProductName remains the legacy identity/path. -->
+  <?define ProductDisplayName = "Docu-Search" ?>
   <?define ProductPublisher  = "DocuSearch" ?>
   <!-- ProductVersion: CI passes -d ProductVersion=x.y.z.0 parsed from
        CMakeLists.txt, so the MSI always matches the app version. This
@@ -45,7 +47,7 @@
   <?define ProductUpgradeCode = "8F4E2D9A-1B6C-4E3F-9A2D-7C5B8E1F0A23" ?>
 
   <Package
-      Name="$(var.ProductName)"
+      Name="$(var.ProductDisplayName)"
       Manufacturer="$(var.ProductPublisher)"
       Version="$(var.ProductVersion)"
       UpgradeCode="$(var.ProductUpgradeCode)"
@@ -55,12 +57,12 @@
 
     <SummaryInformation
         Codepage="1252"
-        Description="$(var.ProductName) installer"
+        Description="$(var.ProductDisplayName) installer"
         Manufacturer="$(var.ProductPublisher)" />
 
     <!-- Major upgrade rule: newer builds replace older builds -->
     <MajorUpgrade
-        DowngradeErrorMessage="A newer version of $(var.ProductName) is already installed. The installer will now exit." />
+        DowngradeErrorMessage="A newer version of $(var.ProductDisplayName) is already installed. The installer will now exit." />
 
     <!-- Embed the standard WiX UI (license + feature tree + install dir).
          In WiX v4:
@@ -105,7 +107,7 @@
          ============================================================ -->
     <Media Id="1" Cabinet="DocuSearch.cab" EmbedCab="yes" />
 
-    <Feature Id="ProductFeature" Title="$(var.ProductName)" Level="1"
+    <Feature Id="ProductFeature" Title="$(var.ProductDisplayName)" Level="1"
              Description="Offline intelligent document search &amp; OCR system.">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="HarvestedFiles" />
@@ -176,8 +178,8 @@
     <DirectoryRef Id="ApplicationProgramsFolder">
       <Component Id="ApplicationShortcut" Guid="A1B2C3D4-DDDD-EEEE-FFFF-111122223333">
         <Shortcut Id="ApplicationStartMenuShortcut"
-                  Name="$(var.ProductName)"
-                  Description="Launch $(var.ProductName)"
+                  Name="$(var.ProductDisplayName)"
+                  Description="Launch $(var.ProductDisplayName)"
                   Target="[BinFolder]DocuSearch.exe"
                   WorkingDirectory="BinFolder"
                   Icon="DocuSearchIcon.exe">
@@ -208,8 +210,8 @@
                  Guid="A1B2C3D4-4444-5555-6666-777788889999"
                  Condition="INSTALLDESKTOPSHORTCUT = 1">
         <Shortcut Id="ApplicationDesktopShortcut"
-                  Name="$(var.ProductName)"
-                  Description="Launch $(var.ProductName)"
+                  Name="$(var.ProductDisplayName)"
+                  Description="Launch $(var.ProductDisplayName)"
                   Target="[BinFolder]DocuSearch.exe"
                   WorkingDirectory="BinFolder"
                   Icon="DocuSearchIcon.exe" />
@@ -231,9 +233,9 @@
                Directory="INSTALLFOLDER"
                Guid="A1B2C3D4-1001-2001-3001-400150016001">
       <ProgId Id="DocuSearch.Assoc.PDF"
-              Description="PDF Document (DocuSearch)">
+              Description="PDF Document (Docu-Search)">
         <Extension Id="pdf" Advertise="no">
-          <Verb Id="open" Command="Open with DocuSearch"
+          <Verb Id="open" Command="Open with Docu-Search"
                 Argument="&quot;%1&quot;" TargetFile="DocuSearchExe" />
         </Extension>
       </ProgId>
@@ -248,9 +250,9 @@
                Directory="INSTALLFOLDER"
                Guid="A1B2C3D4-1002-2002-3002-400250026002">
       <ProgId Id="DocuSearch.Assoc.DOCX"
-              Description="Word Document (DocuSearch)">
+              Description="Word Document (Docu-Search)">
         <Extension Id="docx" Advertise="no">
-          <Verb Id="open" Command="Open with DocuSearch"
+          <Verb Id="open" Command="Open with Docu-Search"
                 Argument="&quot;%1&quot;" TargetFile="DocuSearchExe" />
         </Extension>
       </ProgId>
@@ -265,9 +267,9 @@
                Directory="INSTALLFOLDER"
                Guid="A1B2C3D4-1003-2003-3003-400350036003">
       <ProgId Id="DocuSearch.Assoc.XLSX"
-              Description="Excel Workbook (DocuSearch)">
+              Description="Excel Workbook (Docu-Search)">
         <Extension Id="xlsx" Advertise="no">
-          <Verb Id="open" Command="Open with DocuSearch"
+          <Verb Id="open" Command="Open with Docu-Search"
                 Argument="&quot;%1&quot;" TargetFile="DocuSearchExe" />
         </Extension>
       </ProgId>
@@ -282,9 +284,9 @@
                Directory="INSTALLFOLDER"
                Guid="A1B2C3D4-1004-2004-3004-400450046004">
       <ProgId Id="DocuSearch.Assoc.PPTX"
-              Description="PowerPoint (DocuSearch)">
+              Description="PowerPoint (Docu-Search)">
         <Extension Id="pptx" Advertise="no">
-          <Verb Id="open" Command="Open with DocuSearch"
+          <Verb Id="open" Command="Open with Docu-Search"
                 Argument="&quot;%1&quot;" TargetFile="DocuSearchExe" />
         </Extension>
       </ProgId>

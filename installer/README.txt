@@ -1,9 +1,9 @@
-DocuSearch — Offline Intelligent Document Search & OCR
+Docu-Search — Offline Intelligent Document Search & OCR
 =======================================================
 
 QUICK START
 -----------
-1. Launch DocuSearch from the Start Menu or the desktop shortcut.
+1. Launch Docu-Search from the Start Menu or the desktop shortcut.
 2. Click "Add Folder" and pick the folder (or drive) that holds your
    documents. The folder is scanned and its files are indexed.
 3. Extraction starts automatically about one minute after the app opens
@@ -58,5 +58,5 @@ automatically during extraction (first 20 pages per PDF).
 
 UNINSTALL
 ---------
-Use Windows Settings > Apps > Installed apps > DocuSearch > Uninstall.
+Use Windows Settings > Apps > Installed apps > Docu-Search > Uninstall.
 Your index database is offered for cleanup during uninstall.

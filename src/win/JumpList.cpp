@@ -85,8 +85,8 @@ static com_ptr<IShellLinkW> makeShellLink(const QString& args) {
     link->SetShowCmd(SW_SHOWNORMAL);
 
     // Description shows up as a tooltip. SetDescription takes a wide string
-    // (LPCWSTR); convert the UTF-8 char* from Constants::kAppName.
-    const std::wstring wDesc = QString::fromUtf8(Constants::kAppName).toStdWString();
+    // (LPCWSTR); convert the UTF-8 char* from Constants::kAppDisplayName.
+    const std::wstring wDesc = QString::fromUtf8(Constants::kAppDisplayName).toStdWString();
     link->SetDescription(wDesc.c_str());
 
     return link;

@@ -18,7 +18,7 @@ namespace DocuSearch {
 FirstLaunchTierDetection::FirstLaunchTierDetection(const SystemProfile& profile, QWidget* parent)
     : QDialog(parent), profile_(profile)
 {
-    setWindowTitle("DocuSearch — First Launch Setup");
+    setWindowTitle("Docu-Search — First Launch Setup");
     setMinimumWidth(600);
     setMinimumHeight(500);
     buildUI();
@@ -103,7 +103,7 @@ void FirstLaunchTierDetection::populateTierInfo() {
         tierTitle_->setText("Low-End System Detected (2–4 GB RAM)");
         tierDescription_->setText(
             "Your system has " + QString::number(profile_.totalRAM / (1LL << 30)) + " GB RAM with " +
-            QString::number(profile_.cpuCores) + " CPU cores. DocuSearch will optimize for efficiency.");
+            QString::number(profile_.cpuCores) + " CPU cores. Docu-Search will optimize for efficiency.");
         expectedPerformance_->setText(
             "• Index 1,000 files: ~2 minutes\n"
             "• Keyword search: <500ms\n"
@@ -123,7 +123,7 @@ void FirstLaunchTierDetection::populateTierInfo() {
         tierTitle_->setText("Mid-Range System Detected (8–16 GB RAM)");
         tierDescription_->setText(
             "Your system has " + QString::number(profile_.totalRAM / (1LL << 30)) + " GB RAM with " +
-            QString::number(profile_.cpuCores) + " CPU cores. DocuSearch will operate at normal speed.");
+            QString::number(profile_.cpuCores) + " CPU cores. Docu-Search will operate at normal speed.");
         expectedPerformance_->setText(
             "• Index 1,000 files: ~30 seconds\n"
             "• Keyword search: <100ms\n"
@@ -144,7 +144,7 @@ void FirstLaunchTierDetection::populateTierInfo() {
         tierTitle_->setText("High-End System Detected (32GB+ RAM)");
         tierDescription_->setText(
             "Your system has " + QString::number(profile_.totalRAM / (1LL << 30)) + " GB RAM with " +
-            QString::number(profile_.cpuCores) + " CPU cores. DocuSearch will operate at maximum speed.");
+            QString::number(profile_.cpuCores) + " CPU cores. Docu-Search will operate at maximum speed.");
         expectedPerformance_->setText(
             "• Index 1,000 files: <10 seconds\n"
             "• Keyword search: <50ms\n"

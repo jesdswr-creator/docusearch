@@ -426,7 +426,7 @@ void EmbeddingController::purgeEmbeddingsTick()
         m_rebuildPurging = false;
         emit actionMessage(
             "AI rebuild stopped — the database stayed locked. Close other "
-            "DocuSearch windows and try again.", 8000);
+            "Docu-Search windows and try again.", 8000);
         return;
     }
     m_rebuildRetries = 0;
