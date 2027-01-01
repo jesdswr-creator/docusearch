@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 r=Path(__file__).resolve().parents[1]
-s=(r/'src/ui/SettingsDialog.cpp').read_text(); m=(r/'src/ui/MainWindow.cpp').read_text(); b=(r/'src/backup/BackupManager.cpp').read_text()
+s=(r/'src/ui/SettingsDialog.cpp').read_text(encoding="utf-8"); m=(r/'src/ui/MainWindow.cpp').read_text(encoding="utf-8"); b=(r/'src/backup/BackupManager.cpp').read_text(encoding="utf-8")
 n=0
 def check(ok, label):
  global n
@@ -14,7 +14,7 @@ for tab in ['Indexing','Performance','AI Search','Saved Searches','Backup & Rest
  check(f'"{tab}"' in s,tab)
 for setting in ['indexedDrives','excludedFolders','excludedExtensions','maxWorkerThreads','cpuTargetPct','cpuPauseThresholdPct','pauseOnHeavyLoad','lazyOcrEnabled','hashLargeFiles','monitorFileChanges','darkMode']:
  check(bool(re.search(r's\.'+setting+r'\s*(?:=|\.clear\()',s)),setting+' returned by Settings')
-for signal in ['settingsApplied','settingsCommitRequested','restoreRequested','removeDatabaseRequested']:
+for signal in ['settingsApplied','settingsCommitRequested','restoreRequested','removeDatabaseRequested','refreshIndexRequested']:
  check('SettingsDialog::'+signal in m,signal+' handled')
 check('if (applyNewSettings(s)) dlg.accept();' in m,'OK only after apply success')
 check('if (restoreDatabaseFromBackup(zipPath)) dlg.reject();' in m,'restore dialog does not save stale controls')

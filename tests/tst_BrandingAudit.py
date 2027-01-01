@@ -102,7 +102,7 @@ for p in (ROOT/"src").rglob("*"):
         if "DocuSearch" in lit:
             # Bare legacy name is allowed only in known identity contexts.
             line = source[source.rfind("\n", 0, match.start())+1 : source.find("\n", match.end())]
-            rel = str(p.relative_to(ROOT))
+            rel = p.relative_to(ROOT).as_posix()
             identity = lit == '"DocuSearch"' and (
                 rel == "src/core/Constants.h" and ("kAppName" in line or "kOrgName" in line)
                 or rel == "src/backup/BackupManager.cpp" and 'manifest["app"]' in line
