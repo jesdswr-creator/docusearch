@@ -288,8 +288,11 @@ int wmain(int argc, wchar_t* argv[]) {
         Sleep(100);
     }
 
-    // Cleanup.
+    // Release the last live WinRT engine reference while its MTA is still
+    // initialized. Releasing an unused engine after apartment teardown can
+    // fault on the missing-file path (the frame already reached stdout).
     try {
+        engine = nullptr;
         uninit_apartment();
     } catch (...) {
         // Best-effort — process is exiting anyway.
