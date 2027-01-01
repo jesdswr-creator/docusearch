@@ -35,6 +35,9 @@
 #include <QThread>
 #include <QString>
 #include "../src/ocr/OcrHelperProtocol.h"
+#include "../src/ocr/OcrPngTransfer.h"
+#include <QColorSpace>
+#include <QTransform>
 
 class TestOcrHelper : public QObject {
     Q_OBJECT
@@ -88,6 +91,123 @@ private slots:
             QCOMPARE(proc.state(),QProcess::NotRunning);
         }
     }
+    void testFastPngTransferPreservesLegacyPixels() {
+        using namespace DocuSearch;
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        // Colour, alpha, grayscale, 16-bit, mono and rotations; compare
+        // decoded legacy pixels/metadata rather than compressed bytes.
+        for (auto format : {QImage::Format_RGB32, QImage::Format_ARGB32,
+                            QImage::Format_ARGB32_Premultiplied,
+                            QImage::Format_Grayscale8, QImage::Format_RGBA64,
+                            QImage::Format_Mono}) {
+            QImage source(321, 237, QImage::Format_ARGB32);
+            for (int y=0; y<source.height(); ++y)
+                for (int x=0; x<source.width(); ++x)
+                    source.setPixel(x,y,qRgba((x*3)%256,(y*7)%256,
+                                            (x+y)%256,(x*13+y*5)%256));
+            source = source.convertToFormat(format);
+            source.setColorSpace(QColorSpace(QColorSpace::SRgb));
+            source.setDotsPerMeterX(5906); source.setDotsPerMeterY(5906);
+            source.setOffset(QPoint(3,7));
+            source.setText("Fixture",QStringLiteral("OCR pixel equivalence"));
+            QTransform tf; tf.rotate(90);
+            for (const auto& image : {source, source.transformed(tf)}) {
+                QVERIFY(preferFastOcrPng(image));
+                const QString legacy=dir.filePath("legacy.png");
+                const QString fast=dir.filePath("fast.png");
+                QVERIFY(image.save(legacy, "PNG"));
+                QFile file(fast);
+                QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::Truncate));
+                QCOMPARE(writeOcrPng(file,image),OcrPngWriteResult::Ready);
+                QVERIFY(file.size()<=kOcrTransferLimit);
+                file.close();
+                const QImage a(legacy),b(fast);
+                QVERIFY(!a.isNull()&&!b.isNull());
+                QCOMPARE(a.size(),b.size());
+                QVERIFY(a.convertToFormat(QImage::Format_RGBA64) ==
+                        b.convertToFormat(QImage::Format_RGBA64));
+                QCOMPARE(a.colorSpace(),b.colorSpace());
+                QCOMPARE(a.dotsPerMeterX(),b.dotsPerMeterX());
+                QCOMPARE(a.dotsPerMeterY(),b.dotsPerMeterY());
+                QCOMPARE(a.offset(),b.offset());
+                QCOMPARE(a.textKeys(),b.textKeys());
+                for (const auto& key : a.textKeys()) QCOMPARE(a.text(key),b.text(key));
+            }
+        }
+        {
+            // Keep the native encoder for large RGBA images so a faster
+            // compression setting cannot create a new >20 MiB rejection.
+            QImage large(2600,2600,QImage::Format_ARGB32);
+            QVERIFY(!large.isNull()); large.fill(Qt::white);
+            QVERIFY(!preferFastOcrPng(large));
+            const QString legacy=dir.filePath("large-legacy.png");
+            QVERIFY(large.save(legacy,"PNG"));
+            QFile file(dir.filePath("large-candidate.png"));
+            QVERIFY(file.open(QIODevice::ReadWrite|QIODevice::Truncate));
+            QCOMPARE(writeOcrPng(file,large),OcrPngWriteResult::Ready);
+            QVERIFY(file.seek(0));
+            QFile reference(legacy); QVERIFY(reference.open(QIODevice::ReadOnly));
+            while (!reference.atEnd()) QCOMPARE(file.read(65536),reference.read(65536));
+            QVERIFY(file.atEnd());
+        }
+    }
+
+    void testTransferRejectsOversizeAndCancelledInputs() {
+        using namespace DocuSearch;
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        QImage sample(100,100,QImage::Format_RGB32); sample.fill(Qt::white);
+        QFile file(dir.filePath("bounded.png"));
+        QVERIFY(file.open(QIODevice::ReadWrite|QIODevice::Truncate));
+        // Tiny injected bound forces fast fallback and verifies that the
+        // legacy write also cannot become a successful oversized transfer.
+        QCOMPARE(writeOcrPng(file,sample,nullptr,16),OcrPngWriteResult::TooLarge);
+        QVERIFY(file.size()>16);
+        file.close();
+        QVERIFY(file.open(QIODevice::ReadWrite|QIODevice::Truncate));
+        std::atomic<bool> cancel{true};
+        QCOMPARE(writeOcrPng(file,sample,&cancel),OcrPngWriteResult::Cancelled);
+        QCOMPARE(file.size(),qint64(0));
+        file.close();
+        QCOMPARE(writeOcrPng(file,sample),OcrPngWriteResult::Failed);
+    }
+
+    void testTransferShortWriteFallsBackToCleanLegacyFile() {
+        using namespace DocuSearch;
+        class ShortOnceFile : public QFile {
+        public:
+            using QFile::QFile;
+            bool first = true;
+        protected:
+            qint64 writeData(const char* bytes, qint64 count) override {
+                if (first) {
+                    first=false;
+                    if (count>1) return QFile::writeData(bytes,count/2);
+                    return -1;
+                }
+                return QFile::writeData(bytes,count);
+            }
+        };
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        QImage sample(100,100,QImage::Format_RGB32); sample.fill(Qt::white);
+        const auto legacy=dir.filePath("legacy.png");
+        QVERIFY(sample.save(legacy,"PNG"));
+        ShortOnceFile file(dir.filePath("short-write.png"));
+        QVERIFY(file.open(QIODevice::ReadWrite|QIODevice::Truncate|QIODevice::Unbuffered));
+        QCOMPARE(writeOcrPng(file,sample),OcrPngWriteResult::Ready);
+        QVERIFY(!file.first);
+        QVERIFY(file.seek(0));
+        QFile expected(legacy); QVERIFY(expected.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),expected.readAll());
+
+        class AlwaysFailFile : public QFile {
+        public: using QFile::QFile;
+        protected: qint64 writeData(const char*,qint64) override { return -1; }
+        };
+        AlwaysFailFile broken(dir.filePath("failed-write.png"));
+        QVERIFY(broken.open(QIODevice::ReadWrite|QIODevice::Truncate|QIODevice::Unbuffered));
+        QCOMPARE(writeOcrPng(broken,sample),OcrPngWriteResult::Failed);
+    }
+
     void testRealBlankAndKnownTextImages() {
         using namespace DocuSearch;
         const QString helper=helperExePath();if(helper.isEmpty())QSKIP("Helper exe not built");
@@ -103,6 +223,15 @@ private slots:
             const auto result=classifyOcrHelperResult(proc.exitStatus(),proc.exitCode(),proc.readAllStandardOutput());
             if(path==blankPath){QCOMPARE(result.outcome,OcrOutcome::NoText);QVERIFY(result.text.isEmpty());}
             else {QCOMPARE(result.outcome,OcrOutcome::Text);QVERIFY2(result.text.contains("527"),qPrintable(result.text));}
+            QFile fast(dir.filePath("transfer-candidate.png"));
+            QVERIFY(fast.open(QIODevice::ReadWrite|QIODevice::Truncate));
+            const auto original=(path==blankPath)?blank:text;
+            QCOMPARE(writeOcrPng(fast,original),OcrPngWriteResult::Ready); fast.close();
+            QProcess candidate;candidate.setProgram(helper);candidate.setArguments({fast.fileName()});candidate.start();
+            QVERIFY(candidate.waitForStarted(5000));QVERIFY(candidate.waitForFinished(30000));
+            const auto transferred=classifyOcrHelperResult(candidate.exitStatus(),candidate.exitCode(),candidate.readAllStandardOutput());
+            QCOMPARE(transferred.outcome,result.outcome);
+            QCOMPARE(transferred.text,result.text);
         }
     }
     void testStructuredOutputPreservesBracketAndMarkerText() {

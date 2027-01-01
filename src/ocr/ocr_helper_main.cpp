@@ -37,6 +37,7 @@
 // ============================================================
 
 // ── C++/WinRT (ships with Windows 10 SDK 17763+ — no cppwinrt.exe needed) ──
+#include "OcrTransferPolicy.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Globalization.h>          // Language::DisplayName / LanguageTag
@@ -141,8 +142,8 @@ static OcrReply OcrFile(const OcrEngine& engine, std::wstring wpath) {
         ULARGE_INTEGER size;
         size.LowPart  = fad.nFileSizeLow;
         size.HighPart = fad.nFileSizeHigh;
-        if (size.QuadPart > 20LL * 1024 * 1024) {
-            return {false, "file too large (>20MB)"};
+        if (size.QuadPart > static_cast<ULONGLONG>(DocuSearch::kOcrTransferLimit)) {
+            return {false, "file too large (>20 MiB)"};
         }
     } else {
         return {false, "file not found or inaccessible"};

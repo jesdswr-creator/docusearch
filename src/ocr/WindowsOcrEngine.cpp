@@ -18,6 +18,7 @@
 
 #include "WindowsOcrEngine.h"
 #include "OcrHelperProtocol.h"
+#include "OcrPngTransfer.h"
 #include "../core/Logger.h"
 
 #include <QImage>
@@ -73,7 +74,14 @@ OcrResult WindowsOcrEngine::ocrImage(const QImage& img, const std::atomic<bool>*
     QTemporaryFile file(QDir::tempPath() + QStringLiteral("/docusearch_ocr_XXXXXX.png"));
     if (!file.open()) return OcrResult::failure(QStringLiteral("Cannot create temporary OCR image"));
     const QString path = file.fileName();
-    if (!img.save(&file, "PNG")) return OcrResult::failure(QStringLiteral("Cannot encode OCR image"));
+    switch (writeOcrPng(file, img, cancel)) {
+    case OcrPngWriteResult::Cancelled: return OcrResult::cancelled();
+    case OcrPngWriteResult::TooLarge:
+        return OcrResult::failure(QStringLiteral("Encoded OCR image exceeds 20 MiB"));
+    case OcrPngWriteResult::Failed:
+        return OcrResult::failure(QStringLiteral("Cannot encode OCR image"));
+    case OcrPngWriteResult::Ready: break;
+    }
     file.close();
     return ocrFile(path, cancel);
 }
