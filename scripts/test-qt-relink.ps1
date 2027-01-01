@@ -38,8 +38,11 @@ try {
     }
     if (!$verified) { throw 'Could not retrieve hash-verified Qt SVG source within bounded download time' }
     Write-Host 'Qt SVG source hash verified; extracting source.'
-    & tar.exe -xf $archive -C $work
+    # Windows tar.exe hung on this valid xz archive in hosted CI. Python's
+    # bundled liblzma avoids that tool and filters paths and special entries.
+    & python -c "import sys, tarfile; f=tarfile.open(sys.argv[1], 'r:xz'); f.extractall(sys.argv[2], filter='data'); print('Extracted %d validated archive members' % len(f.getmembers())); f.close()" $archive $work
     if ($LASTEXITCODE) { throw 'Qt source extraction failed' }
+    Write-Host 'Qt SVG source extraction completed.'
     $source = Join-Path $work 'qtsvg-everywhere-src-6.10.3'
     $renderer = Join-Path $source 'src/svg/qsvgrenderer.cpp'
     $text = [IO.File]::ReadAllText($renderer)
