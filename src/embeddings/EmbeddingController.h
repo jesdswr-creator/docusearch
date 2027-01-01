@@ -64,6 +64,7 @@ public:
     // GracefulDegradation; Critical now throttles instead of pausing.
     void setPaused(bool paused)                 { m_paused.store(paused); }
     bool isPaused() const                       { return m_paused.load(); }
+    bool isCpuDeferred() const                  { return m_cpuRetryPending; }
 
     // v1.7.26 LOW-RAM THROTTLE (the "RAM critical must not stop the
     // moto" fix): pressure mode keeps the AI index BUILDING on
@@ -131,8 +132,10 @@ public:
 signals:
     // Persistent AI chip (state + counts) next to the AI switch.
     void chipChanged(const QString& text, bool active);
-    // statusBar()->showMessage(msg, timeoutMs)
+    // Background progress detail (not a general status-bar toast).
     void statusMessage(const QString& msg, int timeoutMs = 0);
+    // Feedback for an explicitly requested rebuild action.
+    void actionMessage(const QString& msg, int timeoutMs);
     // "Rebuild" cannot start (AI not ready / nothing to rebuild).
     void rebuildBlocked(const QString& reason);
     // A batch fully finished (success/fail counts) — diagnostics.

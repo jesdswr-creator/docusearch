@@ -344,7 +344,7 @@ void EmbeddingController::startRebuild()
         return;
     }
     if (m_backfillRunning || m_rebuildPurging) {
-        emit statusMessage(
+        emit actionMessage(
             "AI is already working — wait for the current batch to "
             "finish, then rebuild.", 6000);
         return;
@@ -365,7 +365,7 @@ void EmbeddingController::startRebuild()
         sqlite3_finalize(s);
     }
     if (existing == 0) {
-        emit statusMessage(
+        emit actionMessage(
             "No embeddings stored yet — use 'Generate AI Embeddings for "
             "All Documents' instead.", 6000);
         return;
@@ -373,6 +373,7 @@ void EmbeddingController::startRebuild()
 
     m_rebuildPurging = true;
     m_rebuildRetries = 0;
+    emit actionMessage("AI rebuild started. See the AI tooltip for progress.", 5000);
     emit statusMessage(QString(
         "AI: rebuilding embeddings — clearing %1 stored row%2 ...")
         .arg(existing).arg(existing == 1 ? "" : "s"));
@@ -421,7 +422,7 @@ void EmbeddingController::purgeEmbeddingsTick()
             return;
         }
         m_rebuildPurging = false;
-        emit statusMessage(
+        emit actionMessage(
             "AI rebuild stopped — the database stayed locked. Close other "
             "DocuSearch windows and try again.", 8000);
         return;
@@ -454,7 +455,7 @@ void EmbeddingController::purgeEmbeddingsTick()
     m_rebuildPurging = false;
     emit statusMessage(
         "AI: old embeddings cleared — rebuilding from full document "
-        "text. Progress: 'Embedding documents: X/Y'.", 8000);
+        "text. See AI tooltip for progress.", 8000);
     ensureBackfill();
 }
 

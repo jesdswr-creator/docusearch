@@ -459,6 +459,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
             this, [this](DegradationLevel lvl) {
         if (lvl != DegradationLevel::Emergency && embeddingController_)
             embeddingController_->ensureBackfill();
+        refreshAiStatus();
         statusBar()->showMessage(
             QStringLiteral("System pressure: %1")
                 .arg(GracefulDegradation::levelName(lvl)), 4000);
@@ -807,9 +808,14 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
                     requestAutoExtract();
                 });
             });
-    connect(embeddingController_.get(), &EmbeddingController::chipChanged,
-            this, &MainWindow::setAiChip);
+    // Batch progress is detail, never a replacement for the AI switch state
+    // or the general status line (which carries search/extraction feedback).
     connect(embeddingController_.get(), &EmbeddingController::statusMessage, this,
+            [this](const QString& m, int) {
+                aiBackgroundDetail_ = m;
+                refreshAiStatus();
+            });
+    connect(embeddingController_.get(), &EmbeddingController::actionMessage, this,
             [this](const QString& m, int t) { statusBar()->showMessage(m, t); });
     connect(embeddingController_.get(), &EmbeddingController::rebuildBlocked, this,
             [this](const QString& why) {
@@ -1522,20 +1528,18 @@ void MainWindow::buildStatusBar() {
     aiSwitch_->setObjectName("aiSwitch");
     aiSwitch_->setChecked(false);
     aiSwitch_->setEnabled(false);
-    aiSwitch_->setToolTip(
-        "AI semantic search (BGE-small-en-v1.5, runs fully offline).\n"
-        "When on, results are re-ranked by meaning in addition to keywords,\n"
-        "and semantically close documents appear even without keyword hits.");
+    aiSwitch_->setToolTip("AI model is loading. Keyword search remains available.");
     aiLay->addWidget(aiSwitch_);
 
-    aiStateLbl_ = new QLabel("OFF", aiControlWidget_);
+    aiStateLbl_ = new QLabel("Loading", aiControlWidget_);
     aiStateLbl_->setObjectName("aiState");
-    // Color is updated dynamically in onSemanticToggled based on Theme::active().
+    // Color is updated by the single AI availability presenter.
     aiStateLbl_->setStyleSheet("background:transparent; color:#8d93b2; font-weight:800; font-size:11px; min-width:24px;");
     aiLay->addWidget(aiStateLbl_);
 
     aiControlWidget_->setToolTip(aiSwitch_->toolTip());
     sb->addPermanentWidget(aiControlWidget_);
+    refreshAiStatus();
 
     // Theme toggle button — Daylight ⇄ Midnight (palette icon + label).
     themeToggleBtn_ = new QPushButton(sb);
@@ -1752,6 +1756,7 @@ void MainWindow::applyTheme() {
     for (const auto& p : map) s.replace(QLatin1String(p.k), p.v);
 
     qApp->setStyleSheet(s);
+    refreshAiStatus();
 
     QTimer::singleShot(0, this, [this]() {
         refreshAllIcons();
@@ -2533,6 +2538,9 @@ void MainWindow::showWelcomeDialog() {
 }
 
 void MainWindow::refreshMemoryStatus() {
+    // Also refresh background AI detail when CPU deferral changes; the
+    // visible AI switch label remains independent of memory/CPU samples.
+    refreshAiStatus();
     if (!memoryStatusLbl_ || !memoryMonitor_) return;
     if (!memoryMonitor_->hasValidSample()) {
         memoryStatusLbl_->setText(QStringLiteral("System RAM: unavailable"));
@@ -3464,7 +3472,7 @@ void MainWindow::initializeSemanticSearch() {
         connect(bgeService_.get(), &BgeService::ready,
                 this, &MainWindow::onBgeReady);
         // v1.7.21: BGE batch progress/completion feed the controller's
-        // state machine (chip + status flow back through its signals);
+        // state machine (background detail flows back through its signals);
         // readiness wakes the backfill directly.
         if (embeddingController_) {
             connect(bgeService_.get(), &BgeService::embeddingProgress,
@@ -3497,120 +3505,88 @@ void MainWindow::initializeSemanticSearch() {
         DS_INFO("BGE", "AI semantic search subsystem initializing in background...");
     } catch (const std::exception& e) {
         DS_WARN("BGE", QString("Failed to initialize semantic search: %1").arg(e.what()));
-        semanticEnabled_ = false;
+        aiFailureDetail_ = QString::fromUtf8(e.what());
+        onBgeFailed();
     } catch (...) {
         DS_WARN("BGE", "Unknown exception initializing semantic search.");
-        semanticEnabled_ = false;
+        aiFailureDetail_ = QStringLiteral("Unknown initialization error");
+        onBgeFailed();
     }
 }
 
 void MainWindow::onSemanticToggled(bool checked) {
-    if (checked && (!bgeService_ || !bgeService_->isReady())) {
-        // Block the toggle — show install instructions.
+    if (checked && (aiModelState_ != AiModelState::Ready ||
+                    !bgeService_ || !bgeService_->isReady())) {
         if (aiSwitch_) aiSwitch_->setCheckedNoAnim(false);
-        if (aiStateLbl_) aiStateLbl_->setText("OFF");
-        QMessageBox::information(this, "AI Search",
-            "The AI model is not available.\n\n"
-            "Model files ship with DocuSearch and are expected at:\n"
-            "  models/bge-small-en-v1.5/model.onnx (+ vocab.txt)\n"
-            "next to the app or under %APPDATA%/DocuSearch/models.\n\n"
-            "Reinstall or restore those files, then restart the app.");
+        refreshAiStatus();
         return;
     }
     semanticEnabled_ = checked;
     if (embeddingController_) embeddingController_->setAiEnabled(checked);
     if (hybridSearch_) hybridSearch_->setSemanticEnabled(checked);
-    setAiChip(checked ? "ON" : "OFF", checked);
-
-    if (checked && bgeService_ && bgeService_->isReady()) {
-        // Queue any indexed-but-unembedded files on the background BGE
-        // worker (shared with the onBgeReady path; batches chain in the
-        // controller until the backlog is drained).
-        if (embeddingController_) embeddingController_->ensureBackfill();
-        if (!embeddingController_ || !embeddingController_->isBackfillRunning()) {
-            const auto stats = bgeService_->getStats();
-            statusBar()->showMessage(
-                stats.total > 0
-                    ? QString("AI search on — %1 document%2 ready for "
-                              "semantic ranking.")
-                          .arg(stats.total)
-                          .arg(stats.total == 1 ? "" : "s")
-                    : "AI search on. Extract a document to start building "
-                      "the semantic index.",
-                4000);
-        }
-    } else {
-        statusBar()->showMessage(
-            checked ? "AI search on." : "AI search off.", 3000);
-    }
+    refreshAiStatus();
+    if (checked && embeddingController_) embeddingController_->ensureBackfill();
 }
 
 void MainWindow::onBgeReady() {
     DS_INFO("BGE", "BGE service ready: " + bgeService_->getStatus());
-    // CRITICAL FIX: attach the service to the hybrid engine BEFORE the
-    // auto-toggle below. setChecked(true) fires onSemanticToggled()
-    // synchronously, and setSemanticEnabled(true) used to evaluate while
-    // the engine's service pointer was still null — permanently disabling
-    // semantic search for the whole session (every query keyword-only,
-    // "AI refined 0", plus a misleading "chunk index building" banner).
-    if (hybridSearch_) {
-        hybridSearch_->setBgeService(bgeService_.get());
-        hybridSearch_->setSemanticEnabled(semanticEnabled_);
-    }
+    // Attach the service before enabling the switch (which emits toggled).
+    if (hybridSearch_) hybridSearch_->setBgeService(bgeService_.get());
+    aiModelState_ = AiModelState::Ready;
+    aiFailureDetail_.clear();
     if (aiSwitch_) {
         aiSwitch_->setEnabled(true);
-        // Phase 1.3: Auto-enable AI when BGE is ready.
-        // Users shouldn't have to manually find and click the AI toggle.
-        if (!aiSwitch_->isChecked()) {
-            aiSwitch_->setChecked(true);
-        }
+        if (!aiSwitch_->isChecked()) aiSwitch_->setChecked(true);
     }
-    // Persistent chip: steady state reads "ON"; embedding counts only
-    // appear as i/n progress while a backfill batch is running, so an
-    // idle number never sits in the status bar confusing anyone.
-    if (!embeddingController_ || !embeddingController_->isBackfillRunning()) {
-        setAiChip("ON", true);
-    }
-    statusBar()->showMessage(
-        "AI search ready — " + bgeService_->getStatus(), 5000);
-    // Drain the embedding backlog right away — previously this only ran
-    // when the user manually toggled AI on, so files indexed before the
-    // service was up stayed invisible to semantic search.
+    refreshAiStatus();
     if (embeddingController_) embeddingController_->ensureBackfill();
 }
 
 void MainWindow::onBgeFailed() {
-    const QString why = bgeService_ ? bgeService_->getStatus()
-                                    : QString("service unavailable");
-    DS_WARN("BGE", "AI subsystem failed to initialize: " + why);
+    if (aiFailureDetail_.isEmpty())
+        aiFailureDetail_ = bgeService_ ? bgeService_->getStatus()
+                                     : QStringLiteral("service unavailable");
+    DS_WARN("BGE", "AI subsystem failed to initialize: " + aiFailureDetail_);
+    aiModelState_ = AiModelState::Unavailable;
     semanticEnabled_ = false;
-    if (aiSwitch_) {
-        aiSwitch_->setCheckedNoAnim(false);
-        aiSwitch_->setEnabled(false);
-        aiSwitch_->setToolTip(
-            "AI semantic search is unavailable: " + why +
-            "\n\nExpected model files:\n"
-            "  models/bge-small-en-v1.5/model.onnx (+ vocab.txt)\n"
-            "  next to the app (or under %APPDATA%/DocuSearch/models).\n"
-            "Reinstall or restore those files, then restart the app.");
-    }
-    if (aiControlWidget_) aiControlWidget_->setToolTip(aiSwitch_ ? aiSwitch_->toolTip() : QString());
-    // Chip spells out the problem instead of a silent gray switch.
-    setAiChip("NO MODEL", false);
-    statusBar()->showMessage(
-        "AI search unavailable: " + why +
-        " - model files missing or failed to load.", 10000);
+    if (embeddingController_) embeddingController_->setAiEnabled(false);
+    if (hybridSearch_) hybridSearch_->setSemanticEnabled(false);
+    if (aiSwitch_) aiSwitch_->setCheckedNoAnim(false);
+    refreshAiStatus();
 }
 
-void MainWindow::setAiChip(const QString& text, bool active) {
+void MainWindow::refreshAiStatus() {
     if (!aiStateLbl_) return;
+    AiIndexActivity activity = AiIndexActivity::Idle;
+    if (embeddingController_) {
+        if (embeddingController_->isPaused() || embeddingController_->isCpuDeferred())
+            activity = AiIndexActivity::Paused;
+        else if (embeddingController_->isRebuildPurging()) activity = AiIndexActivity::Rebuilding;
+        else if (embeddingController_->isPressureMode()) activity = AiIndexActivity::Throttled;
+        else if (embeddingController_->isBackfillRunning()) activity = AiIndexActivity::Indexing;
+    }
+    const auto state = describeAiStatus(aiModelState_, semanticEnabled_, activity);
+    const QString label = QString::fromLatin1(state.label);
     const auto& tp = Theme::active();
-    const QString col = text.isEmpty() ? tp.muted
-                        : (active ? tp.primaryStrong : tp.muted);
-    aiStateLbl_->setText(text);
-    aiStateLbl_->setStyleSheet(QString(
-        "background:transparent; color:%1; font-weight:800; font-size:11px;"
-        " min-width:24px;").arg(col));
+    const QString col = state.highlighted ? tp.primaryStrong : tp.muted;
+    const QString style = QString(
+        "background:transparent; color:%1; font-weight:800; font-size:11px; min-width:24px;").arg(col);
+    if (aiStateLbl_->text() != label) aiStateLbl_->setText(label);
+    if (aiStateLbl_->styleSheet() != style) aiStateLbl_->setStyleSheet(style);
+    if (aiSwitch_) aiSwitch_->setEnabled(state.switchEnabled);
+
+    // Keep the normal-width label independent of batch size and progress.
+    QString tip = QString::fromLatin1(state.explanation);
+    if (*state.background) tip += QStringLiteral("\n\n") + QString::fromLatin1(state.background);
+    if (aiModelState_ == AiModelState::Ready && !aiBackgroundDetail_.isEmpty())
+        tip += QStringLiteral("\nLast background update: ") + aiBackgroundDetail_;
+    if (aiModelState_ == AiModelState::Ready)
+        tip += QStringLiteral("\nSee Extracted and Embedded counts for library coverage.");
+    if (aiModelState_ == AiModelState::Unavailable)
+        tip += QStringLiteral("\n\n") + aiFailureDetail_ +
+               QStringLiteral("\nRestore model.onnx and vocab.txt under models/bge-small-en-v1.5 and restart.");
+    for (QWidget* widget : {aiControlWidget_, static_cast<QWidget*>(aiSwitch_), static_cast<QWidget*>(aiStateLbl_)})
+        if (widget && widget->toolTip() != tip) widget->setToolTip(tip);
 }
 
 // ============================================================
@@ -3621,7 +3597,7 @@ void MainWindow::setAiChip(const QString& text, bool active) {
 // progress/completion handling with its deadlock guard. The window
 // wires BgeService's signals into the controller in
 // initializeSemanticSearch() and the controller's
-// chipChanged/statusMessage/rebuildBlocked back into the UI — every
+// statusMessage/actionMessage/rebuildBlocked back into the UI — every
 // wire in that loop is visible in one place.
 // ============================================================
 
@@ -4191,7 +4167,7 @@ void MainWindow::onOpenSettings() {
                 if (embeddingController_) embeddingController_->ensureBackfill();
                 statusBar()->showMessage(
                     QString("AI indexing started — %1 document%2 in queue; "
-                            "progress shows in the status bar.")
+                            "see the AI tooltip and Embedded count for progress.")
                         .arg(pending).arg(pending == 1 ? "" : "s"), 6000);
             });
 

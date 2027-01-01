@@ -127,6 +127,9 @@ target_sources(tst_Wiring PRIVATE
 )
 
 docusearch_add_test(tst_TierRuntime)
+# No Qt or model dependency: this is the exact persistent label policy.
+add_executable(tst_AiStatusPresentation tst_AiStatusPresentation.cpp)
+add_test(NAME tst_AiStatusPresentation COMMAND tst_AiStatusPresentation)
 target_link_libraries(tst_Wiring PRIVATE Qt6::Concurrent)
 
 # ---- Scan pipeline tests (v1.7.24) -------------------------------------

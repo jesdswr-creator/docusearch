@@ -20,6 +20,7 @@
 #include "../core/ScanPipelineController.h"
 #include "../core/DuplicateScanController.h"
 #include "SystemHealthDashboard.h"
+#include "AiStatusPresentation.h"
 
 class QSplitter;
 class QMenu;
@@ -216,6 +217,9 @@ public:
     QFuture<void>                      bgeInitFuture_;
     std::unique_ptr<HybridSearchEngine> hybridSearch_;
     bool            semanticEnabled_     = false;
+    AiModelState    aiModelState_ = AiModelState::Loading;
+    QString         aiBackgroundDetail_;
+    QString         aiFailureDetail_;
 
     quint64         searchGen_           = 0;
     QFuture<std::vector<HybridResult>> semanticSearchFuture_;
@@ -235,7 +239,7 @@ public:
     // runs on a worker instead of pumping the UI thread).
     std::atomic<bool> ocrThisFileInFlight_{false};
 
-    void setAiChip(const QString& text, bool active);
+    void refreshAiStatus();
     void updateTitleBarState();
 
     QSplitter*      rightSplitter_        = nullptr;
