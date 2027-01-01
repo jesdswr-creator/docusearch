@@ -1363,11 +1363,11 @@ void MainWindow::buildCentral() {
     mainSplitter_->addWidget(centerColumn);
 
     // Right panel: metadata (top) + tags/notes (bottom), stacked vertically.
-    // We wrap the vertical splitter in a fixed-width (300px) container so
-    // the splitter itself can be any height while the panel stays 300px wide.
+    // The details rail is resizable, including on narrow windows.
     auto* rightPanelWrap = new QWidget(mainSplitter_);
     rightPanelWrap->setObjectName("metadataPanel");
-    rightPanelWrap->setFixedWidth(300);
+    rightPanelWrap->setMinimumWidth(240);
+    rightPanelWrap->setMaximumWidth(500);
     auto* rpLay = new QVBoxLayout(rightPanelWrap);
     rpLay->setContentsMargins(0, 0, 0, 0);
     rpLay->setSpacing(0);
@@ -1396,12 +1396,10 @@ void MainWindow::buildCentral() {
     mainSplitter_->setStretchFactor(2, 0);
 
     // Initial sizes
-    const int availWidth = qMax(800, width() - 170 - 300 - 16);
-    QList<int> hSizes;
-    hSizes << qMin(420, qMax(280, int(availWidth * 0.30)))
-           << qMax(360, int(availWidth * 0.70))
-           << 300;
-    mainSplitter_->setSizes(hSizes);
+    const int available = qMax(0, width() - 2 * mainSplitter_->handleWidth());
+    const int leftWidth = qBound(280, available * 25 / 100, 420);
+    const int rightWidth = qBound(240, 300, qMin(500, qMax(240, available - leftWidth - 360)));
+    mainSplitter_->setSizes({leftWidth, qMax(360, available - leftWidth - rightWidth), rightWidth});
 
     rightSplitter_->setStretchFactor(0, 1);
     rightSplitter_->setStretchFactor(1, 1);

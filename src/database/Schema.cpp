@@ -336,6 +336,59 @@ bool Schema::migrate(Database& db) {
         }
         DS_INFO("Database", "v5 duplicate vector repair complete. Recovery snapshot: " + backup);
     }
+    if (cur < 6) {
+        // Old extraction could mark a scanned PDF content_done with only a
+        // newline. Requeue ONLY those completed PDFs; genuine text and
+        // empty-but-valid documents are untouched. Remove only their
+        // meaningless whitespace vectors, with a recovery snapshot.
+        const QString ids = QStringLiteral(
+            "SELECT f.id FROM Files f JOIN DocumentText dt ON dt.file_id=f.id "
+            "WHERE lower(f.extension)='pdf' AND f.indexing_status='content_done' "
+            "AND f.ocr_status='not_needed' AND length(dt.extracted_text)>0 "
+            "AND length(trim(dt.extracted_text,char(9,10,11,12,13,32,133,160,5760,"
+            "8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,"
+            "8232,8233,8239,8287,12288)))=0");
+        sqlite3_stmt* probe = nullptr;
+        const QByteArray query = ("SELECT EXISTS(" + ids + ");").toUtf8();
+        if (sqlite3_prepare_v2(db.raw(), query.constData(), -1, &probe, nullptr)
+                != SQLITE_OK) return false;
+        const int rc = sqlite3_step(probe);
+        const bool repairNeeded = rc == SQLITE_ROW && sqlite3_column_int(probe, 0) != 0;
+        sqlite3_finalize(probe);
+        if (rc != SQLITE_ROW) return false;
+        if (repairNeeded) {
+            const QString backup = db.path() + QStringLiteral(".before-v6-") +
+                QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".sqlite3");
+            const bool memoryOnly = db.path() == QStringLiteral(":memory:");
+            sqlite3* out = nullptr;
+            bool copied = memoryOnly;
+            if (!memoryOnly && sqlite3_open_v2(backup.toUtf8().constData(), &out,
+                    SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) == SQLITE_OK) {
+                if (sqlite3_backup* job = sqlite3_backup_init(out, "main", db.raw(), "main")) {
+                    const int step = sqlite3_backup_step(job, -1);
+                    const int finish = sqlite3_backup_finish(job);
+                    copied = step == SQLITE_DONE && finish == SQLITE_OK;
+                }
+            }
+            if (out) sqlite3_close(out);
+            if (!copied) {
+                QFile::remove(backup);
+                DS_ERROR("Database", "v6 OCR repair backup failed; no vectors removed.");
+                return false;
+            }
+            if (!db.begin()) return false;
+            if (!db.exec(QStringLiteral("DELETE FROM EmbeddingChunks WHERE file_id IN (%1);").arg(ids))
+                || !db.exec(QStringLiteral("DELETE FROM BgeEmbeddings WHERE file_id IN (%1);").arg(ids))
+                || !db.exec(QStringLiteral("UPDATE Files SET indexing_status='needs_ocr', "
+                                           "ocr_status='pending' WHERE id IN (%1);").arg(ids))
+                || !db.exec("PRAGMA user_version=6;") || !db.commit()) {
+                db.rollback();
+                DS_ERROR("Database", "v6 OCR repair rolled back; backup: " + backup);
+                return false;
+            }
+            DS_INFO("Database", "v6 whitespace PDF OCR repair complete; backup: " + backup);
+        }
+    }
     if (!db.exec(QString("PRAGMA user_version = %1;").arg(kLatestSchemaVersion))) return false;
     DS_INFO("Database", QString("Schema migrated to v%1").arg(kLatestSchemaVersion));
     return true;

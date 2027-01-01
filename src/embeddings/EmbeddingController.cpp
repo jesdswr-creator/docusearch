@@ -180,10 +180,11 @@ void EmbeddingController::ensureBackfill()
         if (sqlite3_prepare_v2(raw,
             "SELECT dt.file_id, SUBSTR(dt.extracted_text, 1, ?2) "
             "FROM DocumentText dt "
+            "JOIN Files f ON f.id=dt.file_id AND f.indexing_status<>'needs_ocr' "
             "LEFT JOIN BgeEmbeddings e ON e.file_id = dt.file_id "
             "WHERE (e.file_id IS NULL "
             "       OR COALESCE(e.algo_version, 0) < ?1) "
-            "  AND length(dt.extracted_text) > 0 "
+            "  AND length(trim(dt.extracted_text,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 0 "
             "ORDER BY dt.file_id LIMIT 500;",
             -1, &sel, nullptr) == SQLITE_OK) {
             sqlite3_bind_int(sel, 1, BgeEmbeddingDb::kAlgoVersion);
@@ -217,13 +218,14 @@ void EmbeddingController::ensureBackfill()
         if (sqlite3_prepare_v2(raw,
             "SELECT dt.file_id, SUBSTR(dt.extracted_text, 1, ?3) "
             "FROM DocumentText dt "
+            "JOIN Files f ON f.id=dt.file_id AND f.indexing_status<>'needs_ocr' "
             "WHERE EXISTS (SELECT 1 FROM BgeEmbeddings b "
             "              WHERE b.file_id = dt.file_id "
             "                AND COALESCE(b.algo_version, 0) >= ?1) "
             "  AND NOT EXISTS (SELECT 1 FROM EmbeddingChunks c "
             "                   WHERE c.file_id = dt.file_id "
             "                     AND COALESCE(c.algo_version, 0) >= ?2) "
-            "  AND length(dt.extracted_text) > 1000 "
+            "  AND length(dt.extracted_text) > 1000 AND length(trim(dt.extracted_text,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 0 "
             "ORDER BY dt.file_id LIMIT 300;",
             -1, &sel, nullptr) == SQLITE_OK) {
             sqlite3_bind_int(sel, 1, BgeEmbeddingDb::kAlgoVersion);
@@ -472,10 +474,11 @@ qint64 EmbeddingController::countMissingEmbeddings()
     // N remaining" status line and the backfill chain work from.
     if (sqlite3_prepare_v2(raw,
             "SELECT COUNT(*) FROM DocumentText dt "
+            "JOIN Files f ON f.id=dt.file_id AND f.indexing_status<>'needs_ocr' "
             "LEFT JOIN BgeEmbeddings e ON e.file_id = dt.file_id "
             "WHERE (e.file_id IS NULL "
             "       OR COALESCE(e.algo_version, 0) < ?1) "
-            "  AND length(dt.extracted_text) > 0;",
+            "  AND length(trim(dt.extracted_text,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 0;",
             -1, &s, nullptr) == SQLITE_OK) {
         sqlite3_bind_int(s, 1, BgeEmbeddingDb::kAlgoVersion);
         if (sqlite3_step(s) == SQLITE_ROW) n = sqlite3_column_int64(s, 0);
@@ -493,13 +496,14 @@ qint64 EmbeddingController::countMissingChunkDocs()
     qint64 n = 0;
     if (sqlite3_prepare_v2(raw,
             "SELECT COUNT(*) FROM DocumentText dt "
+            "JOIN Files f ON f.id=dt.file_id AND f.indexing_status<>'needs_ocr' "
             "WHERE EXISTS (SELECT 1 FROM BgeEmbeddings b "
             "              WHERE b.file_id = dt.file_id "
             "                AND COALESCE(b.algo_version, 0) >= ?1) "
             "  AND NOT EXISTS (SELECT 1 FROM EmbeddingChunks c "
             "                   WHERE c.file_id = dt.file_id "
             "                     AND COALESCE(c.algo_version, 0) >= ?2) "
-            "  AND length(dt.extracted_text) > 1000;",
+            "  AND length(dt.extracted_text) > 1000 AND length(trim(dt.extracted_text,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 0;",
             -1, &s, nullptr) == SQLITE_OK) {
         sqlite3_bind_int(s, 1, BgeEmbeddingDb::kAlgoVersion);
         sqlite3_bind_int(s, 2, BgeEmbeddingDb::kAlgoVersion);

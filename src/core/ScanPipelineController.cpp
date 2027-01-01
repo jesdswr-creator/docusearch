@@ -469,44 +469,151 @@ void ScanPipelineController::startFolderScan(const QString& folder,
                  Constants::kImageExtensions.contains(ext))
                 ? "pending" : "not_needed";
 
-            // Same 64 MB cap as the hourly walk, so both paths store the
-            // SAME fingerprint for the SAME file and duplicates group
-            // correctly no matter which scanner saw the file first.
+            // Count every accepted candidate, including unchanged files,
+            // just as before. Avoid re-hashing or re-writing unchanged rows.
+            ++stats->newFiles;
+            const QByteArray pathBytes = path.toUtf8();
+            sqlite3_stmt* chk = nullptr;
+            if (sqlite3_prepare_v2(workerDb,
+                    "SELECT id,size,modified_date,hash FROM Files WHERE path=?1;",
+                    -1, &chk, nullptr) != SQLITE_OK) {
+                sqlite3_finalize(chk);
+                return true;
+            }
+            sqlite3_bind_text(chk, 1, pathBytes.constData(), -1, SQLITE_TRANSIENT);
+            const int readRc = sqlite3_step(chk);
+            qint64 oldId = 0, oldSize = -1, oldModified = -1;
+            QString oldHash;
+            if (readRc == SQLITE_ROW) {
+                oldId = sqlite3_column_int64(chk, 0);
+                oldSize = sqlite3_column_int64(chk, 1);
+                oldModified = sqlite3_column_int64(chk, 2);
+                const auto* h = sqlite3_column_text(chk, 3);
+                if (h) oldHash = QString::fromUtf8(reinterpret_cast<const char*>(h));
+            }
+            sqlite3_finalize(chk);
+            if (readRc != SQLITE_ROW && readRc != SQLITE_DONE) return true;
+            const bool isNew = readRc == SQLITE_DONE;
+            const bool changed = !isNew && (size != oldSize || modified != oldModified);
+            if (!isNew && !changed && (!hashEnabled || !oldHash.isEmpty()))
+                return true;
+
+            // Prefix hash is only a candidate fingerprint; Duplicate Finder
+            // performs full-file verification before declaring equality.
+            // Never preserve an old fingerprint for a changed file if hashing
+            // is disabled: a later enabled scan must be able to backfill it.
             QString hash;
             if (hashEnabled) {
                 hash = FileUtils::sha256OfFile(path, 64 * 1024 * 1024);
                 if (!hash.isEmpty()) ++stats->hashedFiles;
             }
+            // Avoid stamping a partial/stale observation if the file changed
+            // while the (potentially expensive) fingerprint was computed.
+            const QFileInfo latest(path);
+            if (!latest.exists() || latest.size() != size ||
+                latest.lastModified().toSecsSinceEpoch() != modified)
+                return true;
 
-            sqlite3_stmt* s = nullptr;
-            sqlite3_prepare_v2(workerDb,
-                "INSERT INTO Files (path, filename, extension, size, "
-                "  created_date, modified_date, hash, indexing_status, "
-                "  ocr_status) "
-                "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'metadata_only', ?8) "
-                "ON CONFLICT(path) DO UPDATE SET "
-                "  filename=excluded.filename, extension=excluded.extension, "
-                "  size=excluded.size, modified_date=excluded.modified_date, "
-                "  hash=CASE WHEN excluded.hash != '' "
-                "            THEN excluded.hash ELSE Files.hash END;",
-                -1, &s, nullptr);
-            if (s) {
-                sqlite3_bind_text(s, 1, path.toUtf8().constData(), -1,
-                                  SQLITE_TRANSIENT);
-                sqlite3_bind_text(s, 2, filename.toUtf8().constData(), -1,
-                                  SQLITE_TRANSIENT);
-                sqlite3_bind_text(s, 3, ext.toUtf8().constData(), -1,
-                                  SQLITE_TRANSIENT);
-                sqlite3_bind_int64(s, 4, size);
-                sqlite3_bind_int64(s, 5, created);
-                sqlite3_bind_int64(s, 6, modified);
-                sqlite3_bind_text(s, 7, hash.toUtf8().constData(), -1,
-                                  SQLITE_TRANSIENT);
-                sqlite3_bind_text(s, 8, ocrStat, -1, SQLITE_TRANSIENT);
-                sqlite3_step(s);
+            const QByteArray filenameBytes = filename.toUtf8();
+            const QByteArray extBytes = ext.toUtf8();
+            const QByteArray hashBytes = hash.toUtf8();
+
+            if (isNew) {
+                // Another worker may have inserted this path since the read.
+                // Do not overwrite its newly indexed content in that race.
+                sqlite3_stmt* s = nullptr;
+                if (sqlite3_prepare_v2(workerDb,
+                        "INSERT OR IGNORE INTO Files (path, filename, extension, size, "
+                        "created_date, modified_date, hash, indexing_status, ocr_status) "
+                        "VALUES (?1,?2,?3,?4,?5,?6,?7,'metadata_only',?8);",
+                        -1, &s, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_text(s, 1, pathBytes.constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(s, 2, filenameBytes.constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(s, 3, extBytes.constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(s, 4, size);
+                    sqlite3_bind_int64(s, 5, created);
+                    sqlite3_bind_int64(s, 6, modified);
+                    sqlite3_bind_text(s, 7, hashBytes.constData(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(s, 8, ocrStat, -1, SQLITE_TRANSIENT);
+                    sqlite3_step(s);
+                }
                 sqlite3_finalize(s);
+                return true;
             }
-            ++stats->newFiles;
+
+            if (!changed) {
+                // An unchanged row with a missing hash: backfill the hash
+                // alone, conditional on the same stat data, without touching
+                // extraction / OCR / AI status or already indexed text.
+                if (!hash.isEmpty()) {
+                    sqlite3_stmt* s = nullptr;
+                    if (sqlite3_prepare_v2(workerDb,
+                            "UPDATE Files SET hash=?1 WHERE id=?2 AND size=?3 "
+                            "AND modified_date=?4 AND COALESCE(hash,'')='';",
+                            -1, &s, nullptr) == SQLITE_OK) {
+                        sqlite3_bind_text(s, 1, hashBytes.constData(), -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_int64(s, 2, oldId);
+                        sqlite3_bind_int64(s, 3, oldSize);
+                        sqlite3_bind_int64(s, 4, oldModified);
+                        sqlite3_step(s);
+                    }
+                    sqlite3_finalize(s);
+                }
+                return true;
+            }
+
+            // Overlapping/new folder scans can encounter a previously indexed
+            // file. Re-queue changed content and invalidate only its derived
+            // text/FTS/AI data atomically. Preserve the Files row and user
+            // annotations. The old-stat condition avoids stomping a concurrent
+            // watcher/scan refresh between our SELECT and this update.
+            if (sqlite3_exec(workerDb, "BEGIN IMMEDIATE;", nullptr, nullptr,
+                             nullptr) != SQLITE_OK)
+                return true;
+            sqlite3_stmt* upd = nullptr;
+            bool ok = sqlite3_prepare_v2(workerDb,
+                "UPDATE Files SET filename=?1,extension=?2,size=?3,modified_date=?4,"
+                "hash=?5,indexing_status='metadata_only',ocr_status=?6,indexed_at=0 "
+                "WHERE id=?7 AND size=?8 AND modified_date=?9;",
+                -1, &upd, nullptr) == SQLITE_OK;
+            bool updated = false;
+            if (ok) {
+                sqlite3_bind_text(upd, 1, filenameBytes.constData(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(upd, 2, extBytes.constData(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(upd, 3, size);
+                sqlite3_bind_int64(upd, 4, modified);
+                sqlite3_bind_text(upd, 5, hashBytes.constData(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(upd, 6, ocrStat, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(upd, 7, oldId);
+                sqlite3_bind_int64(upd, 8, oldSize);
+                sqlite3_bind_int64(upd, 9, oldModified);
+                ok = sqlite3_step(upd) == SQLITE_DONE;
+                updated = ok && sqlite3_changes(workerDb) == 1;
+            }
+            sqlite3_finalize(upd);
+            if (updated) {
+                static const char* derivedDeletes[] = {
+                    "DELETE FROM SearchIndex WHERE file_id=?1;",
+                    "DELETE FROM EmbeddingChunks WHERE file_id=?1;",
+                    "DELETE FROM BgeEmbeddings WHERE file_id=?1;",
+                    "DELETE FROM DocumentText WHERE file_id=?1;",
+                };
+                for (const char* sql : derivedDeletes) {
+                    sqlite3_stmt* del = nullptr;
+                    ok = sqlite3_prepare_v2(workerDb, sql, -1, &del, nullptr) == SQLITE_OK;
+                    if (ok) {
+                        sqlite3_bind_int64(del, 1, oldId);
+                        ok = sqlite3_step(del) == SQLITE_DONE;
+                    }
+                    sqlite3_finalize(del);
+                    if (!ok) break;
+                }
+            }
+            if (ok && updated &&
+                sqlite3_exec(workerDb, "COMMIT;", nullptr, nullptr, nullptr) == SQLITE_OK) {
+                return true;
+            }
+            sqlite3_exec(workerDb, "ROLLBACK;", nullptr, nullptr, nullptr);
             return true;
         });
 

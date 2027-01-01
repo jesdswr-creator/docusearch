@@ -34,6 +34,32 @@
 #include <sqlite3.h>
 
 namespace DocuSearch {
+namespace {
+// A flagged scan remains pending even when a partial native text layer exists.
+void writeOcrState(sqlite3* raw, qint64 fileId, const char* indexing, const char* ocr) {
+    if (!raw) return;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(raw,
+            "UPDATE Files SET indexing_status=?1, ocr_status=?2 WHERE id=?3;",
+            -1, &st, nullptr) != SQLITE_OK) return;
+    sqlite3_bind_text(st, 1, indexing, -1, SQLITE_STATIC);
+    sqlite3_bind_text(st, 2, ocr, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 3, fileId);
+    sqlite3_step(st);
+    sqlite3_finalize(st);
+}
+void clearEmbeddings(sqlite3* raw, qint64 id) {
+    for (const char* sql : {"DELETE FROM BgeEmbeddings WHERE file_id=?1;",
+                            "DELETE FROM EmbeddingChunks WHERE file_id=?1;"}) {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(raw, sql, -1, &st, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(st, 1, id);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+    }
+}
+} // namespace
 
 // ============================================================
 // Construction / destruction
@@ -59,15 +85,14 @@ ExtractionController::ExtractionController(QObject* parent)
         if (m_dbResetting) return;
         // Session cancelled or replaced while this file was in
         // flight — drop the result, touch nothing.
-        if (!state || state->sessionGen != m_sessionGen) return;
+        if (!state || state->sessionGen != m_sessionGen || m_cancelFlag.load()) return;
 
         try {
             const ExtractionTodo& item = state->current;
             sqlite3* raw = m_db ? m_db->raw() : nullptr;
             ExtractionResult result = m_watcher->result();
-            QString extractedText = result.text;
+            QString extractedText = result.text.trimmed().isEmpty() ? QString() : result.text;
             QString source = result.source.isEmpty() ? "native" : result.source;
-            bool ok = true;
 
             DS_INFO("Extract",
                 QString("DONE  file %1/%2: %3 — %4 chars, source=%5%6")
@@ -75,19 +100,11 @@ ExtractionController::ExtractionController(QObject* parent)
                     .arg(item.path).arg(extractedText.size()).arg(source)
                     .arg(result.needsOcr ? " (needs OCR)" : ""));
 
-            if (result.needsOcr && extractedText.isEmpty()) {
-                if (raw) {
-                    execFileStatusUpdate(raw, item.fileId, "needs_ocr");
-                }
-                ++state->done;
-                ok = false;
-            }
-
-            if (ok && extractedText.size() > Constants::kMaxExtractTextChars) {
+            if (extractedText.size() > Constants::kMaxExtractTextChars) {
                 extractedText = extractedText.left(Constants::kMaxExtractTextChars) + "\n\n[... text truncated for memory ...]";
             }
 
-            if (ok && raw) {
+            if (raw) {
                 // v1.7.9: write DocumentText EVEN when the extracted text
                 // is empty — an empty-but-valid document is DONE; leaving
                 // no row made the integrity pass requeue it on every
@@ -117,7 +134,13 @@ ExtractionController::ExtractionController(QObject* parent)
                     sqlite3_finalize(upd);
                 }
 
-                execFileContentDone(raw, item.fileId);
+                if (result.needsOcr) {
+                    writeOcrState(raw, item.fileId, "needs_ocr", "pending");
+                    clearEmbeddings(raw, item.fileId);
+                    state->discoveredOcr = true;
+                } else {
+                    execFileContentDone(raw, item.fileId);
+                }
 
                 sqlite3_stmt* del = nullptr;
                 sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id=?1;",
@@ -153,9 +176,6 @@ ExtractionController::ExtractionController(QObject* parent)
                 // instead — see EmbeddingController::ensureBackfill().)
 
                 ++state->done;
-            } else if (raw) {
-                execFileStatusUpdate(raw, item.fileId, "failed");
-                ++state->failed;
             } else {
                 ++state->failed;
             }
@@ -450,6 +470,7 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // the rest of the backlog with the same battle-tested
                 // queue.
                 emit backfillWakeRequested();
+                if (state->discoveredOcr) emit autoRearmRequested(1500);
             } else {
                 emit statusMessage(
                     QString("Extracted %1 of %2 — next batch runs automatically "
@@ -464,7 +485,8 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
                 // removes the mandatory click between batches.
                 // v1.7.10: first-run mode re-arms after 3 s so a new index
                 // drains continuously instead of taking minutes per batch.
-                emit autoRearmRequested(m_firstRunMode ? 3 * 1000 : 60 * 1000);
+                emit autoRearmRequested(state->discoveredOcr ? 1500 :
+                                         (m_firstRunMode ? 3 * 1000 : 60 * 1000));
             }
             return;
         }
@@ -590,14 +612,36 @@ void ExtractionController::noteOcrResult(qint64 fileId, const QString& text, boo
     sqlite3* raw = m_db->raw();
     if (!raw) return;
 
-    QString t = text;
+    QString t = text.trimmed().isEmpty() ? QString() : text;
+    ok = ok && !t.isEmpty();
+    QByteArray ocrSource("ocr");
+    if (ok) {
+        // OCR may see only the scanned pages of a mixed PDF. Retain the
+        // useful native layer when it is not already present in OCR output.
+        sqlite3_stmt* prior = nullptr;
+        if (sqlite3_prepare_v2(raw,
+                "SELECT extracted_text FROM DocumentText WHERE file_id=?1 "
+                "AND text_source NOT IN ('ocr');", -1, &prior, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(prior, 1, fileId);
+            if (sqlite3_step(prior) == SQLITE_ROW) {
+                const auto* p = sqlite3_column_text(prior, 0);
+                const auto native = p ? QString::fromUtf8(reinterpret_cast<const char*>(p)) : QString();
+                const auto useful = native.trimmed();
+                if (!useful.isEmpty()) {
+                    ocrSource = QByteArray("both");
+                    if (!t.contains(useful)) t = native + QStringLiteral("\n\n") + t;
+                }
+            }
+            sqlite3_finalize(prior);
+        }
+    }
     if (t.size() > Constants::kMaxExtractTextChars)
         t = t.left(Constants::kMaxExtractTextChars) +
             QStringLiteral("\n\n[... text truncated for memory ...]");
 
     if (ok) {
         const QByteArray textBytes = t.toUtf8();
-        const QByteArray srcBytes  = QByteArray("ocr");
+        const QByteArray srcBytes = ocrSource;
         sqlite3_stmt* upd = nullptr;
         sqlite3_prepare_v2(raw,
             "INSERT INTO DocumentText (file_id, extracted_text, text_source, char_count, updated_at) "
@@ -617,7 +661,8 @@ void ExtractionController::noteOcrResult(qint64 fileId, const QString& text, boo
             sqlite3_step(upd);
             sqlite3_finalize(upd);
         }
-        execFileContentDone(raw, fileId);
+        writeOcrState(raw, fileId, "content_done", "done");
+        clearEmbeddings(raw, fileId);
 
         sqlite3_stmt* del = nullptr;
         sqlite3_prepare_v2(raw, "DELETE FROM SearchIndex WHERE file_id=?1;",
@@ -666,9 +711,10 @@ void ExtractionController::noteOcrResult(qint64 fileId, const QString& text, boo
     } else {
         // OCR failed (no language packs, unreadable image...). 'failed'
         // is honest; the next content change re-queues the file.
-        execFileStatusUpdate(raw, fileId, "failed");
+        writeOcrState(raw, fileId, "failed", "failed");
     }
 
+    emit backfillWakeRequested();
     emit statsDirty();  // badge climbs while OCR runs (same as text path)
 
     // Session accounting — a cancel/reset already cleared the counters,
@@ -679,6 +725,13 @@ void ExtractionController::noteOcrResult(qint64 fileId, const QString& text, boo
         emit progressUpdated(m_ocrReceived, qMax(1, m_ocrExpected), true);
         if (m_ocrReceived >= m_ocrExpected &&
             (!m_ocrSize || m_ocrSize() == 0)) {
+            // OCR can finish before the native-text batch. Never terminate
+            // that session early; its timer will finish the remaining files.
+            if (m_timer && m_session && m_session->idx < m_session->maxFiles) {
+                m_ocrExpected = 0;
+                m_ocrReceived = 0;
+                return;
+            }
             const int finished = m_ocrExpected;
             m_running.store(false);
             m_cancelFlag.store(false);
@@ -863,7 +916,7 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
                 return true;
             }
             auto result = m_workerFn(path, ext);
-            QString extractedText = result.text;
+            QString extractedText = result.text.trimmed().isEmpty() ? QString() : result.text;
             if (extractedText.size() > Constants::kMaxExtractTextChars) {
                 extractedText = extractedText.left(Constants::kMaxExtractTextChars);
             }
@@ -881,7 +934,9 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
             }
             const qint64 fileId = rec.id;
 
-            if (!extractedText.isEmpty()) {
+            {
+                // Record empty and partial native results too, replacing
+                // stale content when a watched file becomes a scanned PDF.
                 const qint64 now = QDateTime::currentSecsSinceEpoch();
                 sqlite3_stmt* upd = nullptr;
                 sqlite3_prepare_v2(raw,
@@ -904,8 +959,14 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
                     sqlite3_step(upd);
                     sqlite3_finalize(upd);
 
-                    // Update Files status.
-                    execFileStatusUpdate(raw, fileId, "content_done");
+                    // Update Files status without losing an OCR request.
+                    if (result.needsOcr) {
+                        writeOcrState(raw, fileId, "needs_ocr", "pending");
+                        if (m_session) m_session->discoveredOcr = true;
+                        else emit autoRearmRequested(1500);
+                    } else {
+                        execFileContentDone(raw, fileId);
+                    }
 
                     // Update SearchIndex (delete + insert = clean FTS row).
                     sqlite3_stmt* del = nullptr;
@@ -930,9 +991,6 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
                         sqlite3_finalize(ins);
                     }
                 }
-            } else if (result.needsOcr) {
-                // Scanned PDF / image — mark as needs_ocr.
-                execFileStatusUpdate(raw, fileId, "needs_ocr");
             }
 
             // v1.7.5: the file's content just changed — any stored AI
@@ -941,16 +999,7 @@ bool ExtractionController::extractAndIndexFile(const QString& path)
             // background backfill queue re-embeds it from the new text
             // (EmbeddingController::ensureBackfill runs ONNX off the
             // main thread).
-            for (const char* delSql : {
-                     "DELETE FROM BgeEmbeddings WHERE file_id=?1;",
-                     "DELETE FROM EmbeddingChunks WHERE file_id=?1;" }) {
-                sqlite3_stmt* delE = nullptr;
-                if (sqlite3_prepare_v2(raw, delSql, -1, &delE, nullptr) == SQLITE_OK) {
-                    sqlite3_bind_int64(delE, 1, fileId);
-                    sqlite3_step(delE);
-                    sqlite3_finalize(delE);
-                }
-            }
+            clearEmbeddings(raw, fileId);
             emit backfillWakeRequested();
         } catch (...) {
             // Extraction failed — file stays as 'pending', user can retry.

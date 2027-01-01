@@ -22,6 +22,7 @@
 
 #include <QWidget>
 #include <QLabel>
+#include <QTextEdit>
 #include <QPushButton>
 #include "../core/Types.h"
 
@@ -42,15 +43,15 @@ private:
     QPushButton* editBtn_   = nullptr;
 
     // Metadata rows (each row has icon + label + value)
-    QLabel* filename_  = nullptr;
-    QLabel* path_      = nullptr;
-    QLabel* type_      = nullptr;
-    QLabel* size_      = nullptr;
-    QLabel* created_   = nullptr;
-    QLabel* modified_  = nullptr;
-    QLabel* hash_      = nullptr;
-    QLabel* indexLbl_  = nullptr;
-    QLabel* content_   = nullptr;
+    QTextEdit* filename_  = nullptr;
+    QTextEdit* path_      = nullptr;
+    QTextEdit* type_      = nullptr;
+    QTextEdit* size_      = nullptr;
+    QTextEdit* created_   = nullptr;
+    QTextEdit* modified_  = nullptr;
+    QTextEdit* hash_      = nullptr;
+    QTextEdit* indexLbl_  = nullptr;
+    QTextEdit* content_   = nullptr;
 
     QString humanizeStatus(const QString& s) const;
     QString colorForStatus(const QString& s) const;

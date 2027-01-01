@@ -12,38 +12,104 @@
 #include <QScrollArea>
 #include <QApplication>
 #include <QPalette>
+#include <QTextDocument>
+#include <QTextOption>
+#include <QSizePolicy>
+#include <QEvent>
+#include <QResizeEvent>
+#include <QtMath>
 
 namespace DocuSearch {
 
 namespace {
 
-// A single metadata row: [icon] [label] [value].
-// The row widget is returned; the value label pointer is written to *valueOut.
-QWidget* makeMetaRow(QWidget* parent, const QString& labelText, QLabel** valueOut) {
-    auto* row = new QWidget(parent);
-    row->setObjectName("metadataSection");
-    auto* h = new QHBoxLayout(row);
-    h->setContentsMargins(16, 5, 16, 5);
-    h->setSpacing(10);
-
-    auto* iconLbl = new QLabel(row);
-    iconLbl->setObjectName("metaIconLabel");
-    iconLbl->setFixedSize(18, 18);
-
-    auto* labelLbl = new QLabel(labelText, row);
-    labelLbl->setObjectName("metaLabel");
-
-    auto* valueLbl = new QLabel("-", row);
-    valueLbl->setObjectName("metaValue");
-    valueLbl->setWordWrap(true);
-    valueLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    h->addWidget(iconLbl);
-    h->addWidget(labelLbl);
-    h->addWidget(valueLbl, 1);
-
-    *valueOut = valueLbl;
-    return row;
+// Exact, selectable values wrap even long unbroken filenames/hash runs.
+class WrappedMetaValue final : public QTextEdit {
+public:
+    explicit WrappedMetaValue(QWidget* parent) : QTextEdit(parent) {
+        setObjectName("metaValue");
+        setReadOnly(true);
+        setAcceptRichText(false);
+        setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        setFocusPolicy(Qt::ClickFocus);
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setLineWrapMode(QTextEdit::WidgetWidth);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        document()->setDocumentMargin(0);
+        setMinimumWidth(0);
+        QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        policy.setHeightForWidth(true);
+        setSizePolicy(policy);
+        connect(this, &QTextEdit::textChanged, this, [this] { updateGeometry(); });
+    }
+    QSize minimumSizeHint() const override { return QSize(0, fontMetrics().height() + 2); }
+    QSize sizeHint() const override {
+        return QSize(200, heightForWidth(qMax(1, width() > 10 ? width() : 200)));
+    }
+    int heightForWidth(int width) const override {
+        QTextDocument measure;
+        measure.setDefaultFont(font());
+        measure.setDocumentMargin(0);
+        measure.setDefaultTextOption(document()->defaultTextOption());
+        measure.setPlainText(toPlainText());
+        measure.setTextWidth(qMax(1, width - 2 * frameWidth()));
+        return qMax(fontMetrics().height() + 2,
+                    qCeil(measure.size().height()) + 2 * frameWidth() + 2);
+    }
+protected:
+    void changeEvent(QEvent* event) override {
+        QTextEdit::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange)
+            updateGeometry();
+    }
+};
+void setMetaValue(QTextEdit* value, const QString& text) {
+    value->setPlainText(text);
+    value->setToolTip(text);
+}
+// Preserve the original compact, inline icon / caption / value rows.
+class MetaRow final : public QWidget {
+public:
+    MetaRow(QWidget* parent,const QString& caption,QTextEdit** valueOut):QWidget(parent) {
+        setObjectName("metadataSection");
+        rowLayout_=new QHBoxLayout(this);
+        auto* icon=new QLabel(this);
+        icon->setObjectName("metaIconLabel");
+        icon->setFixedSize(18,18);
+        label_=new QLabel(caption,this);
+        label_->setObjectName("metaLabel");
+        label_->setWordWrap(true);
+        label_->setAlignment(Qt::AlignLeft|Qt::AlignTop);
+        auto* value=new WrappedMetaValue(this);
+        value->setPlainText("-");
+        rowLayout_->addWidget(icon,0,Qt::AlignTop);
+        rowLayout_->addWidget(label_,0,Qt::AlignTop);
+        rowLayout_->addWidget(value,1);
+        applyMetrics(false);
+        *valueOut=value;
+    }
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        const bool compact=event->size().width()<280;
+        if(compact!=compact_) applyMetrics(compact);
+    }
+private:
+    void applyMetrics(bool compact) {
+        compact_=compact;
+        const int margin=compact?10:16;
+        rowLayout_->setContentsMargins(margin,5,margin,5);
+        rowLayout_->setSpacing(compact?8:10);
+        label_->setFixedWidth(compact?76:92);
+    }
+    QHBoxLayout* rowLayout_=nullptr;
+    QLabel* label_=nullptr;
+    bool compact_=false;
+};
+QWidget* makeMetaRow(QWidget* parent,const QString& labelText,QTextEdit** valueOut) {
+    return new MetaRow(parent,labelText,valueOut);
 }
 
 } // namespace
@@ -81,13 +147,16 @@ MetadataPane::MetadataPane(QWidget* parent) : QWidget(parent) {
 
     // ---- Scrollable metadata rows ----
     auto* scroll = new QScrollArea(this);
+    scroll->setObjectName("metadataScroll");
     scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setFrameShape(QFrame::NoFrame);
 
     auto* inner = new QWidget(scroll);
     auto* innerLay = new QVBoxLayout(inner);
     innerLay->setContentsMargins(0, 0, 0, 0);
     innerLay->setSpacing(0);
+    innerLay->setSizeConstraint(QLayout::SetMinimumSize);
 
     innerLay->addWidget(makeMetaRow(inner, "File Name",     &filename_));
     innerLay->addWidget(makeMetaRow(inner, "Path",          &path_));
@@ -97,7 +166,7 @@ MetadataPane::MetadataPane(QWidget* parent) : QWidget(parent) {
     innerLay->addWidget(makeMetaRow(inner, "Modified",      &modified_));
     innerLay->addWidget(makeMetaRow(inner, "Hash (SHA-256)", &hash_));
     innerLay->addWidget(makeMetaRow(inner, "Index",         &indexLbl_));
-    innerLay->addWidget(makeMetaRow(inner, "Content",       &content_));
+    innerLay->addWidget(makeMetaRow(inner, "Format supports", &content_));
     innerLay->addStretch();
 
     scroll->setWidget(inner);
@@ -107,13 +176,20 @@ MetadataPane::MetadataPane(QWidget* parent) : QWidget(parent) {
 }
 
 void MetadataPane::setRecord(const FileRecord& r) {
-    filename_->setText(r.filename);
-    path_->setText(r.path);
-    type_->setText(r.extension.isEmpty() ? "-" : r.extension.toUpper() + " Document");
-    size_->setText(Utils::formatFileSize(r.size));
-    created_->setText(r.createdDate.toString("dd MMM yyyy hh:mm AP"));
-    modified_->setText(r.modifiedDate.toString("dd MMM yyyy hh:mm AP"));
-    hash_->setText(r.hash.isEmpty() ? "-" : r.hash.left(32) + "...");
+    setMetaValue(filename_, r.filename);
+    setMetaValue(path_, r.path);
+    const QString ext = r.extension.toLower();
+    const bool image=Constants::kImageExtensions.contains(ext);
+    setMetaValue(type_, ext.isEmpty() ? "-" : ext.toUpper() + (image?" Image":" Document"));
+    setMetaValue(size_, Utils::formatFileSize(r.size));
+    setMetaValue(created_, r.createdDate.toString("dd MMM yyyy hh:mm AP"));
+    setMetaValue(modified_, r.modifiedDate.toString("dd MMM yyyy hh:mm AP"));
+    setMetaValue(hash_, r.hash.isEmpty() ? "-" : r.hash);
+    const bool prefixHash = r.size > 64ll*1024*1024 && !r.hash.isEmpty();
+    if (auto* caption=hash_->parentWidget()->findChild<QLabel*>("metaLabel",Qt::FindDirectChildrenOnly)) {
+        caption->setText(prefixHash?"SHA-256 (prefix)":"Hash (SHA-256)");
+        caption->setToolTip(prefixHash?"SHA-256 candidate fingerprint (first 64 MiB); not full-file verification.":"SHA-256 of the complete file when computed.");
+    }
 
     // Index status: combine indexing + OCR status into a short label.
     QString idxText;
@@ -129,17 +205,16 @@ void MetadataPane::setRecord(const FileRecord& r) {
     } else {
         idxText = humanizeStatus(r.indexingStatus);
     }
-    indexLbl_->setText(idxText);
+    setMetaValue(indexLbl_, idxText);
 
-    // Content: best guess based on extension.
-    const QString ext = r.extension.toLower();
-    if (ext == "pdf" || ext == "docx" || ext == "pptx") {
-        content_->setText("Text + Image");
+    // File-format capability, not an assertion about actual file contents.
+    if (ext == "pdf" || ext == "docx" || ext == "pptx" || ext == "xlsx" || ext == "xlsm" || ext == "doc" || ext == "xls" || ext == "ppt") {
+        setMetaValue(content_, "Text + Image");
     } else if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "bmp" ||
                ext == "tiff" || ext == "tif" || ext == "webp" || ext == "gif") {
-        content_->setText("Image only");
+        setMetaValue(content_, "Image only");
     } else {
-        content_->setText("Text only");
+        setMetaValue(content_, "Text only");
     }
 }
 

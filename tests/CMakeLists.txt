@@ -166,6 +166,22 @@ target_sources(tst_TitleBarWidget PRIVATE
 )
 target_link_libraries(tst_TitleBarWidget PRIVATE Qt6::Widgets)
 
+# Focused responsive details-rail test, using the shipped stylesheet.
+find_package(Qt6 REQUIRED COMPONENTS Svg)
+add_executable(tst_MetadataLayout tst_MetadataLayout.cpp
+    ../src/ui/MetadataPane.cpp ../src/ui/TagsNotesPane.cpp ../src/core/StringUtils.cpp)
+target_link_libraries(tst_MetadataLayout PRIVATE Qt6::Widgets Qt6::Svg Qt6::Test)
+target_compile_definitions(tst_MetadataLayout PRIVATE
+    DOCUSEARCH_METADATA_QSS="${CMAKE_SOURCE_DIR}/resources/themes/base.qss")
+if(MSVC)
+    set_target_properties(tst_MetadataLayout PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_compile_options(tst_MetadataLayout PRIVATE /permissive- /W3 /utf-8 /Zc:__cplusplus)
+endif()
+add_test(NAME tst_MetadataLayout COMMAND tst_MetadataLayout)
+set_tests_properties(tst_MetadataLayout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+
 # ---- OCR helper test (separate function — no SQLite deps) -------------
 # Verifies the Windows.Media.Ocr helper exe crash safety. Tests that the
 # helper exits cleanly on missing files / corrupt images without

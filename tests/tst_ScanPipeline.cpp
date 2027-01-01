@@ -62,7 +62,7 @@ class tst_ScanPipeline : public QObject {
     int             lastPurge_    = -1;
     bool            purgeFired_   = false;
 
-    QString dataRoot() const { return dataDir_.path() + "/library"; }
+    QString dataRoot() const { return dataDir_.path() + "/library-" + QString::fromLatin1(QTest::currentTestFunction()); }
 
     bool makeFile(const QString& rel, const QByteArray& content) {
         const QString abs = dataRoot() + "/" + rel;
@@ -139,7 +139,7 @@ private slots:
     void init() {
         QVERIFY(dataDir_.isValid());
         QVERIFY(dbDir_.isValid());
-        dbPath_ = dbDir_.path() + "/test.sqlite3";
+        dbPath_ = dbDir_.path() + "/" + QString::fromLatin1(QTest::currentTestFunction()) + ".sqlite3";
         db_ = std::make_unique<Database>();
         QString err;
         QVERIFY(db_->open(dbPath_, &err));
@@ -376,12 +376,66 @@ private slots:
         QCOMPARE(scalar("SELECT length(hash) FROM Files "
                         "WHERE filename='a.pdf';"), 64);
 
-        // Second run: same count (ON CONFLICT upsert, no dup rows).
+        // Second run: unchanged files need neither a hash pass nor a write.
+        QVERIFY(exec("CREATE TABLE ScanWrites (n INTEGER);"));
+        QVERIFY(exec("CREATE TRIGGER CountScanWrites AFTER UPDATE ON Files "
+                     "BEGIN INSERT INTO ScanWrites VALUES (1); END;"));
         fsFired_ = false;
         ctrl_->startFolderScan(dataRoot(), params({dataRoot()}, true));
         waitUntil([this] { return fsFired_; });
         QCOMPARE(fsIndexed_, 1);
+        QCOMPARE(fsHashed_, 0);
+        QCOMPARE(scalar("SELECT COUNT(*) FROM ScanWrites;"), 0);
         QCOMPARE(scalar("SELECT COUNT(*) FROM Files;"), 1);
+    }
+
+    void folderScanChangedExistingInvalidatesDerivedRows() {
+        QVERIFY(makeFile("sub/a.pdf", "%PDF-1.4 old contents"));
+        ctrl_->startFolderScan(dataRoot(), params({dataRoot()}, true));
+        waitUntil([this] { return fsFired_; });
+        QVERIFY(fsFired_);
+        const QString id = textOf("SELECT id FROM Files WHERE filename='a.pdf';");
+        QVERIFY(!id.isEmpty());
+        QVERIFY(exec("UPDATE Files SET indexing_status='content_done', "
+                     "ocr_status='not_needed' WHERE id=" + id + ";"));
+        QVERIFY(exec("INSERT INTO DocumentText (file_id, extracted_text, text_source, "
+                     "char_count) VALUES (" + id + ",'old unique term','native',15);"));
+        QVERIFY(exec("INSERT INTO SearchIndex (filename, content, path, extension, file_id) "
+                     "SELECT filename,'old unique term',path,extension,id FROM Files WHERE id=" + id + ";"));
+        QVERIFY(exec("INSERT INTO BgeEmbeddings (file_id, embedding) "
+                     "VALUES (" + id + ",x'00');"));
+        QVERIFY(exec("INSERT INTO EmbeddingChunks (file_id, chunk_index, embedding) "
+                     "VALUES (" + id + ",0,x'00');"));
+        QVERIFY(exec("INSERT INTO Tags (file_id,tag) VALUES (" + id + ",'keep');"));
+
+        QVERIFY(changeFile("sub/a.pdf", " newer contents"));
+        fsFired_ = false;
+        // A later overlapping folder selection used to stamp the new mtime
+        // and leave content_done, making the subsequent hourly scan miss
+        // this change. Disable hashing to verify stale hashes are cleared.
+        ctrl_->startFolderScan(dataRoot() + "/sub",
+                               params({dataRoot() + "/sub"}, false));
+        waitUntil([this] { return fsFired_; });
+        QVERIFY(fsFired_);
+        QCOMPARE(textOf("SELECT id FROM Files WHERE filename='a.pdf';"), id);
+        QCOMPARE(textOf("SELECT indexing_status FROM Files WHERE id=" + id + ";"), "metadata_only");
+        QCOMPARE(textOf("SELECT ocr_status FROM Files WHERE id=" + id + ";"), "pending");
+        QCOMPARE(textOf("SELECT hash FROM Files WHERE id=" + id + ";"), QString());
+        for (const QString& table : {QString("DocumentText"), QString("SearchIndex"),
+                                     QString("BgeEmbeddings"), QString("EmbeddingChunks")}) {
+            QCOMPARE(scalar("SELECT COUNT(*) FROM " + table + " WHERE file_id=" + id + ";"), 0);
+        }
+        QCOMPARE(scalar("SELECT COUNT(*) FROM Tags WHERE file_id=" + id + ";"), 1);
+
+        // Backfill the now-missing fingerprint without completing OCR/extraction.
+        fsFired_ = false;
+        ctrl_->startFolderScan(dataRoot() + "/sub",
+                               params({dataRoot() + "/sub"}, true));
+        waitUntil([this] { return fsFired_; });
+        QVERIFY(fsFired_);
+        QCOMPARE(fsHashed_, 1);
+        QCOMPARE(scalar("SELECT length(hash) FROM Files WHERE id=" + id + ";"), 64);
+        QCOMPARE(textOf("SELECT indexing_status FROM Files WHERE id=" + id + ";"), "metadata_only");
     }
 
     void folderScanQueueRunsEveryRequest() {

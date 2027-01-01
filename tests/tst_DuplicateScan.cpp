@@ -52,7 +52,7 @@ class tst_DuplicateScan : public QObject {
     DuplicateScanResult last_;
     bool finished_ = false;
 
-    QString dataRoot() const { return dataDir_.path() + "/docs"; }
+    QString dataRoot() const { return dataDir_.path() + "/docs-" + QString::fromLatin1(QTest::currentTestFunction()); }
 
     // A real file on disk with distinctive content.
     QByteArray makeContent(const QByteArray& tag, int paddingBlocks) const {
@@ -132,7 +132,7 @@ private slots:
     void init() {
         QVERIFY(dataDir_.isValid());
         QVERIFY(dbDir_.isValid());
-        dbPath_ = dbDir_.path() + "/test.sqlite3";
+        dbPath_ = dbDir_.path() + "/" + QString::fromLatin1(QTest::currentTestFunction()) + ".sqlite3";
         db_ = std::make_unique<Database>();
         QString err;
         QVERIFY(db_->open(dbPath_, &err));
@@ -160,7 +160,7 @@ private slots:
         const QByteArray trio = makeContent("TRIO-B", 4);
         QVERIFY(makeFile("a1.pdf", twin));
         QVERIFY(makeFile("a2.pdf", twin));
-        QVERIFY(makeFile("unique.pdf", makeContent("UNIQUE", 4)));
+        QVERIFY(makeFile("unique.pdf", makeContent("UNIQUE", 5)));
         QTest::qSleep(1100);
         QVERIFY(makeFile("c1.jpg", trio));
         QVERIFY(makeFile("c2.jpg", trio));
@@ -240,7 +240,7 @@ private slots:
         const QString k1 =
             DuplicateScanController::pathIdentityKey(abs);
         const QString k2 = DuplicateScanController::pathIdentityKey(
-            dataDir_.path() + "/docs/./self.pdf");          // dot segment
+            dataRoot() + "/./self.pdf");          // dot segment
         const QString k3 = DuplicateScanController::pathIdentityKey(
             QDir::toNativeSeparators(abs));                  // \\ spelling
         QCOMPARE(k1, k2);
@@ -255,7 +255,7 @@ private slots:
             .arg(QDir::toNativeSeparators(abs))
             .arg(QFileInfo(abs).size())
             .arg(QDir::toNativeSeparators(
-                dataDir_.path() + "/docs/./self.pdf"))));
+                dataRoot() + "/./self.pdf"))));
 
         ctrl_->start(dbPath_);
         waitUntil([this] { return finished_; });

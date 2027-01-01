@@ -111,7 +111,7 @@ private slots:
                         "(2,0,0,100,X'01','ready',1);"));
         QVERIFY(db.exec("PRAGMA user_version=4;"));
         QVERIFY(Schema::initialize(db));
-        QCOMPARE(Schema::currentVersion(db), 5);
+        QCOMPARE(Schema::currentVersion(db), 6);
         sqlite3_stmt* stmt = nullptr;
         QCOMPARE(sqlite3_prepare_v2(db.raw(),"SELECT count(*) FROM EmbeddingChunks;",
                                     -1,&stmt,nullptr),SQLITE_OK);
@@ -123,6 +123,49 @@ private slots:
         QVERIFY(Schema::initialize(db));
     }
 
+    void requeuesOnlyCompletedWhitespacePdfAndRemovesOnlyItsVectors() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db;
+        QString err;
+        QVERIFY(db.open(dir.filePath("index.sqlite3"), &err));
+        QVERIFY(Schema::initialize(db));
+        QVERIFY(db.exec("INSERT INTO Files(id,path,filename,extension,indexing_status,ocr_status) VALUES"
+                        "(1,'scan.pdf','scan.pdf','pdf','content_done','not_needed'),"
+                        "(2,'native.pdf','native.pdf','pdf','content_done','not_needed'),"
+                        "(3,'note.docx','note.docx','docx','content_done','not_needed'),"
+                        "(4,'empty.pdf','empty.pdf','pdf','content_done','not_needed');"
+                        "INSERT INTO DocumentText(file_id,extracted_text,char_count) VALUES"
+                        "(1,char(10),1),(2,'genuine native',14),(3,char(10),1),(4,'',0);"
+                        "INSERT INTO BgeEmbeddings(file_id,embedding) VALUES"
+                        "(1,X'01'),(2,X'02'),(3,X'03'),(4,X'04');"
+                        "INSERT INTO EmbeddingChunks(file_id,chunk_index,embedding) VALUES"
+                        "(1,0,X'01'),(2,0,X'02'),(3,0,X'03'),(4,0,X'04');"
+                        "PRAGMA user_version=5;"));
+        QVERIFY(Schema::initialize(db));
+        QCOMPARE(Schema::currentVersion(db),6);
+        sqlite3_stmt* st=nullptr;
+        QCOMPARE(sqlite3_prepare_v2(db.raw(),
+            "SELECT (SELECT count(*) FROM Files WHERE indexing_status='needs_ocr'"
+            " AND ocr_status='pending' AND id=1),"
+            "(SELECT count(*) FROM BgeEmbeddings),"
+            "(SELECT count(*) FROM EmbeddingChunks),"
+            "(SELECT count(*) FROM Files WHERE indexing_status='content_done'),"
+            "(SELECT extracted_text FROM DocumentText WHERE file_id=2);",
+            -1,&st,nullptr),SQLITE_OK);
+        QCOMPARE(sqlite3_step(st),SQLITE_ROW);
+        QCOMPARE(sqlite3_column_int(st,0),1);
+        QCOMPARE(sqlite3_column_int(st,1),3);
+        QCOMPARE(sqlite3_column_int(st,2),3);
+        QCOMPARE(sqlite3_column_int(st,3),3);
+        QCOMPARE(QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(st,4))),
+                 QStringLiteral("genuine native"));
+        sqlite3_finalize(st);
+        QCOMPARE(QDir(dir.path()).entryList(QStringList{"*.before-v6-*.sqlite3"},QDir::Files).size(),1);
+        QVERIFY(Schema::initialize(db));
+        QCOMPARE(QDir(dir.path()).entryList(QStringList{"*.before-v6-*.sqlite3"},QDir::Files).size(),1);
+    }
+
     // ---- fresh install -----------------------------------------------------
 
     void freshInstallGetsCompleteV4Schema() {
@@ -131,7 +174,7 @@ private slots:
         QVERIFY(db.open(":memory:", &err));
         QVERIFY(Schema::initialize(db));
 
-        QCOMPARE(Schema::currentVersion(db), 5);
+        QCOMPARE(Schema::currentVersion(db), 6);
         // EmbeddingChunks used to be created ONLY by the v2→v3 migration,
         // which never ran (version was clobbered first) — every chunk
         // query failed to prepare and chunked embeddings were silently
@@ -167,7 +210,7 @@ private slots:
         db.exec("UPDATE SemanticSettings SET value='0.65' WHERE key='similarity_threshold';");
 
         QVERIFY(Schema::initialize(db));
-        QCOMPARE(Schema::currentVersion(db), 5);
+        QCOMPARE(Schema::currentVersion(db), 6);
         // Legacy default survives the v3→v4 migration untouched.
         QCOMPARE(settingValue(db, "similarity_threshold"), QString("0.65"));
 
@@ -193,19 +236,23 @@ private slots:
         Database db;
         QString err;
         QVERIFY(db.open(":memory:", &err));
+        // Recreate only pre-v4 BGE tables; preserve the real legacy Files
+        // schema so createSchemaV1 can create its normal indexes.
+        QVERIFY(Schema::initialize(db));
         QVERIFY(db.exec(
+            "DROP TABLE EmbeddingChunks;"
+            "DROP TABLE BgeEmbeddings;"
             "CREATE TABLE BgeEmbeddings ("
             "  file_id     INTEGER PRIMARY KEY,"
             "  embedding   BLOB    NOT NULL,"
             "  created_at  INTEGER NOT NULL DEFAULT 0,"
             "  updated_at  INTEGER NOT NULL DEFAULT 0,"
-            "  status      TEXT    NOT NULL DEFAULT 'completed');"
-            "CREATE TABLE Files (id INTEGER PRIMARY KEY, path TEXT);"));
-        db.exec("PRAGMA user_version = 3;");
+            "  status      TEXT    NOT NULL DEFAULT 'completed');"));
+        QVERIFY(db.exec("PRAGMA user_version = 3;"));
 
         QVERIFY(Schema::initialize(db));
 
-        QCOMPARE(Schema::currentVersion(db), 5);
+        QCOMPARE(Schema::currentVersion(db), 6);
         // The migration ran (version was still 3) → it added the
         // column to the pre-existing legacy table.
         QVERIFY(tableHasColumn(db, "BgeEmbeddings", "algo_version"));

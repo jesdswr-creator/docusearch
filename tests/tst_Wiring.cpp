@@ -124,7 +124,8 @@ public:
         batches.append({fileIds, texts});
         if (storeOnBatch && db) {
             sqlite3* raw = db->raw();
-            for (int fid : fileIds) {
+            for (int i=0; i<fileIds.size(); ++i) {
+                const int fid=fileIds.at(i);
                 const float v[2] = {1.0f, 0.0f};
                 sqlite3_stmt* st = nullptr;
                 sqlite3_prepare_v2(raw,
@@ -138,6 +139,21 @@ public:
                     sqlite3_bind_int64(st, 3, QDateTime::currentSecsSinceEpoch());
                     sqlite3_step(st);
                     sqlite3_finalize(st);
+                }
+                // Real BgeService also creates chunks in its first batch
+                // for texts over 1000 chars; model that contract in the fake.
+                if (i<texts.size() && texts.at(i).size()>1000) {
+                    sqlite3_stmt* chunk=nullptr;
+                    if (sqlite3_prepare_v2(raw,
+                            "INSERT OR REPLACE INTO EmbeddingChunks "
+                            "(file_id,chunk_index,start_offset,end_offset,embedding,status,algo_version) "
+                            "VALUES (?1,0,0,1000,?2,'ready',1);",
+                            -1,&chunk,nullptr)==SQLITE_OK) {
+                        sqlite3_bind_int64(chunk,1,fid);
+                        sqlite3_bind_blob(chunk,2,v,sizeof(v),SQLITE_TRANSIENT);
+                        sqlite3_step(chunk);
+                        sqlite3_finalize(chunk);
+                    }
                 }
             }
         }
@@ -255,7 +271,7 @@ class TestWiring : public QObject {
         QList<ExtractionController::ExtractionTodo> todo;
         for (qint64 id : ids) {
             FileRecord rec;
-            Q_ASSERT(repo_->getById(id, rec));
+            if (!repo_->getById(id, rec)) qFatal("Missing seeded file in wiring fixture");
             todo.append({id, rec.path, rec.extension});
         }
         return todo;
@@ -478,6 +494,7 @@ private slots:
 
         // Wait for file 1 to complete, then cancel while file 2 runs.
         QTRY_VERIFY(documentTextEquals(f1, "text of c1.pdf"));
+        QTRY_VERIFY(worker->snapshot().size() >= 2);
         QVERIFY(ex.isRunning());
         ex.cancelSession();
 
@@ -513,6 +530,95 @@ private slots:
     // --------------------------------------------------------
     // 7. OCR session accounting ends the session + re-arms
     // --------------------------------------------------------
+    void flaggedPdfRequeuesOnceAndPreservesPartialText() {
+        const auto scan=seedFile("blank-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
+        const auto mixed=seedFile("mixed-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
+        ExtractionController ex;
+        ex.setDatabase(db_.get());
+        ex.setFileRepository(repo_.get());
+        ex.setTickIntervalMs(20);
+        ex.setWorkerFn([](const QString& path,const QString&) {
+            ExtractionResult r;
+            r.text=path.contains("blank-scan") ? QStringLiteral("\n \t") : QStringLiteral("native title");
+            r.source=QStringLiteral("native");
+            r.needsOcr=true;
+            return r;
+        });
+        QSignalSpy finished(&ex,&ExtractionController::sessionFinished);
+        QSignalSpy rearm(&ex,&ExtractionController::autoRearmRequested);
+        ex.startSession(todosFor({scan,mixed}),{});
+        QVERIFY(waitForSpy(finished,1));
+        QVERIFY(!ex.isRunning());
+        QCOMPARE(finished.at(0).at(0).toInt(),2);
+        QCOMPARE(finished.at(0).at(1).toInt(),0);
+        QVERIFY(documentTextEquals(scan,QString()));
+        QVERIFY(documentTextEquals(mixed,"native title"));
+        QVERIFY(rearm.count()>=1);
+        const auto todo=ExtractionController::gatherTodoItems(db_->raw());
+        QCOMPARE(todo.ocr.size(),2);
+        QCOMPARE(todo.text.size(),0);
+        QList<qint64> queued;
+        ex.setOcrHooks([&](const QList<ExtractionController::ExtractionTodo>& tasks) {
+            for (const auto& task:tasks) queued.append(task.fileId);
+            return int(tasks.size());
+        }, []{}, []{return 0;});
+        ex.startFromDatabase();
+        QCOMPARE(queued.size(),2);
+        QVERIFY(queued.contains(scan));
+        QVERIFY(queued.contains(mixed));
+        QVERIFY(ex.ocrWorkOutstanding());
+        ex.noteOcrResult(scan,"scanned body",true);
+        QVERIFY(ex.isRunning());
+        ex.noteOcrResult(mixed,"scanned appendix",true);
+        QVERIFY(!ex.isRunning());
+        QVERIFY(documentTextEquals(scan,"scanned body"));
+        QVERIFY(documentTextEquals(mixed,"native title\n\nscanned appendix"));
+        QCOMPARE(ExtractionController::gatherTodoItems(db_->raw()).ocr.size(),0);
+        FileRecord record;
+        QVERIFY(repo_->getById(scan,record));
+        QCOMPARE(record.ocrStatus,QString(OS::kDone));
+    }
+
+    void watcherClearsStaleWhitespaceAndRequestsOcr() {
+        const auto id=seedFile("watched-scan.pdf","pdf",IS::kContentDone,OS::kNotNeeded);
+        seedDocumentText(id,"old text");
+        FileRecord record;
+        QVERIFY(repo_->getById(id,record));
+        ExtractionController ex;
+        ex.setDatabase(db_.get());
+        ex.setFileRepository(repo_.get());
+        ex.setWorkerFn([](const QString&,const QString&) {
+            ExtractionResult r; r.text=QStringLiteral("\n"); r.needsOcr=true; return r;
+        });
+        QSignalSpy rearm(&ex,&ExtractionController::autoRearmRequested);
+        QVERIFY(ex.extractAndIndexFile(record.path));
+        QVERIFY(documentTextEquals(id,QString()));
+        QVERIFY(repo_->getById(id,record));
+        QCOMPARE(record.indexingStatus,QString(kNeedsOcr));
+        QCOMPARE(record.ocrStatus,QString(OS::kPending));
+        QCOMPARE(ExtractionController::gatherTodoItems(db_->raw()).ocr.size(),1);
+        QCOMPARE(rearm.count(),1);
+    }
+
+    void whitespaceAndPendingOcrAreNotEmbedded() {
+        const auto blank=seedFile("blank.pdf","pdf",IS::kContentDone,OS::kNotNeeded);
+        const auto pending=seedFile("pending.pdf","pdf",kNeedsOcr,OS::kPending);
+        const auto valid=seedFile("valid.pdf","pdf",IS::kContentDone,OS::kNotNeeded);
+        seedDocumentText(blank,QStringLiteral("\n \t"));
+        seedDocumentText(pending,"partial text awaiting OCR");
+        seedDocumentText(valid,"valid text");
+        FakeEmbeddingService fake;
+        fake.db=db_.get();
+        EmbeddingController em;
+        em.setDatabase(db_.get());
+        em.attachService(&fake);
+        QCOMPARE(em.countMissingEmbeddings(),qint64(1));
+        em.ensureBackfill();
+        QCOMPARE(fake.batches.size(),1);
+        QCOMPARE(fake.batches.at(0).fileIds,QVector<int>{int(valid)});
+        QCOMPARE(em.countMissingEmbeddings(),qint64(0));
+    }
+
     void ocrAccountingEndsSession() {
         const qint64 f1 = seedFile("e1.png", "png", kNeedsOcr, OS::kPending);
         const qint64 f2 = seedFile("e2.png", "png", kNeedsOcr, OS::kPending);
@@ -564,11 +670,12 @@ private slots:
         QVERIFY(em.verifyWiring());
 
         QSignalSpy chipSpy(&em, &EmbeddingController::chipChanged);
+        QCOMPARE(em.countMissingEmbeddings(), (qint64)3);
         em.ensureBackfill();
 
         QCOMPARE(fake.batches.size(), 1);
         QCOMPARE(fake.batches.at(0).fileIds.size(), 3);
-        QCOMPARE(em.countMissingEmbeddings(), (qint64)3);
+        QCOMPARE(em.countMissingEmbeddings(), (qint64)0);
 
         // The service reports the batch done — the drain is complete.
         em.noteEmbeddingFinished(3, 0);
@@ -646,13 +753,18 @@ private slots:
         // The fake stores embeddings for the batch, so the remaining
         // documents arrive with the next chained batch (250 ms pressure
         // delay) and the drain completes — throttled, never stalled.
-        em.noteEmbeddingFinished(firstBatch, 0);
-        QTest::qWait(600);
+        int delivered=0;
+        for (int guard=0;guard<12 && em.isBackfillRunning();++guard) {
+            QTRY_VERIFY_WITH_TIMEOUT(fake.batches.size()>delivered,2000);
+            em.noteEmbeddingFinished(fake.batches.at(delivered).fileIds.size(),0);
+            ++delivered;
+            if (em.countMissingEmbeddings()>0 || em.countMissingChunkDocs()>0)
+                QTRY_VERIFY_WITH_TIMEOUT(fake.batches.size()>delivered,2000);
+            else break;
+        }
         QVERIFY(fake.batches.size() >= 2);
-        em.noteEmbeddingFinished(
-            fake.batches.last().fileIds.size(), 0);
-        QTest::qWait(600);
         QCOMPARE(em.countMissingEmbeddings(), (qint64)0);
+        QCOMPARE(em.countMissingChunkDocs(), (qint64)0);
         QCOMPARE(em.isBackfillRunning(), false);
     }
 
