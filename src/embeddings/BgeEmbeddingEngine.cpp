@@ -54,6 +54,11 @@ bool BgeEmbeddingEngine::initialize(const QString& modelPath) {
 
         // Create Ort::Env
         auto env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "BgeEngine");
+        // Official Windows ONNX builds enable platform telemetry by default.
+        // Disable it before any session is created; Ort::Exception follows
+        // the existing fail-closed initialization path if this fails.
+        env->DisableTelemetryEvents();
+        DS_INFO("BGE", "ONNX Runtime telemetry disabled before session creation.");
         m_env = new std::unique_ptr<Ort::Env>(std::move(env));
 
         // Create SessionOptions

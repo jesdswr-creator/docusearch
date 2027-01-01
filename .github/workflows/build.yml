@@ -497,7 +497,7 @@ jobs:
           $qmake = Join-Path $qtRoot 'bin/qmake.exe'
           $qtVersion = (& $qmake -query QT_VERSION).Trim()
           if ($LASTEXITCODE -or $qtVersion -ne '6.10.3') { throw 'Wrong Qt installation' }
-          @("Source revision: $env:GITHUB_SHA","Qt version: $qtVersion","Qt architecture: $env:QT_ARCH","Application compiler: $env:VCToolsVersion",
+          @("Source revision: $env:GITHUB_SHA","Source URL: https://github.com/jesdswr-creator/docusearch/tree/$env:GITHUB_SHA","Qt version: $qtVersion","Qt architecture: $env:QT_ARCH","Application compiler: $env:VCToolsVersion",
             "Qt vendor configuration:","qmake -query:",(& $qmake -query)) | Set-Content -Encoding utf8 $prov
           $configFiles = @(
             Get-ChildItem -LiteralPath $qtRoot -File -Recurse -ErrorAction SilentlyContinue | Where-Object {

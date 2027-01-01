@@ -4174,7 +4174,7 @@ void MainWindow::onAbout() {
             QString("<div style='text-align:center;'>"
                     "<h2 style='color:#2563eb;'>Docu-Search %1</h2>"
                     "<p>Offline Intelligent Document Search &amp; OCR System</p>"
-                    "<p>Completely offline. No cloud. No telemetry.</p>"
+                    "<p>Offline search. No cloud. No app telemetry.</p>"
                     "<p>Uses Qt 6.10.3, &copy; The Qt Company Ltd. and contributors (LGPLv3).<br>"
                     "See LICENSE, THIRD-PARTY-NOTICES.md and licenses in the application folder.</p>"
                     "<hr>"

@@ -6,7 +6,7 @@ Full GPLv3, LGPLv3 and third-party notices are included in the licenses director
 
 ## Exact source
 
-The corresponding Docu-Search 1.8.1 source is available in this public repository,
+The corresponding Docu-Search 1.8.1 source is available at https://github.com/jesdswr-creator/docusearch,
 including CMakeLists.txt, vcpkg.json, scripts and the Windows build workflow.
 The release package contains the exact source revision in SOURCE-PROVENANCE.txt.
 

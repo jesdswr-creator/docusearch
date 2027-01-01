@@ -344,7 +344,7 @@ jobs:
               (Join-Path $env:APPDATA 'DocuSearch\DocuSearch\logs'),
               (Join-Path $env:APPDATA 'DocuSearch\logs')
             )
-            $markers = @('Wiring audit: OK','Tokenizer vocabulary loaded from:','BGE engine initialized.','BGE service ready:','Windows.Media.Ocr helper present')
+            $markers = @('Wiring audit: OK','ONNX Runtime telemetry disabled before session creation.','Tokenizer vocabulary loaded from:','BGE engine initialized.','BGE service ready:','Windows.Media.Ocr helper present')
             $found = @()
             for ($i=0;$i -lt 45;$i++) {
               $p.Refresh()

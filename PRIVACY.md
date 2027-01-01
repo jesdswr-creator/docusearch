@@ -31,12 +31,16 @@ app removes its data directory.
 
 ## What the app does NOT do
 
-* **No network communication.** The app performs no telemetry, no
-  analytics, no crash reporting, no update phone-home, and no cloud
-  processing. OCR runs via the Windows built-in OCR engine, locally.
+* **No app-initiated network communication.** Docu-Search performs no
+  analytics, crash reporting, update phone-home, or cloud processing.
+  OCR runs via Windows' built-in local OCR engine. Docu-Search disables
+  ONNX Runtime telemetry before starting its local AI session. Windows
+  and Microsoft Store services remain subject to their own diagnostics
+  and privacy settings; this app does not control those services.
 * **No account.** There is nothing to sign up for or log in to.
-* **No third-party data sharing.** There are no third-party SDKs,
-  advertising frameworks, or trackers in the application.
+* **No third-party data sharing by Docu-Search.** Its local runtime
+  libraries are listed in THIRD-PARTY-NOTICES.md; no advertising or
+  analytics trackers are included.
 
 ## File-system access (Microsoft Store package)
 
