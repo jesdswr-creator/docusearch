@@ -25,7 +25,7 @@
     .\scripts\build-release.ps1 -MakeMsix
 
     # B. From the CI portable ZIP artifact — no source build needed:
-    .\scripts\make-msix.ps1 -PortableZip dist\DocuSearch-1.7.26-portable.zip
+    .\scripts\make-msix.ps1 -PortableZip dist\DocuSearch-1.8.0-portable.zip
 
   Full Microsoft Store submission walkthrough (identity values,
   listing assets, review notes): see docs/MS_STORE_SUBMISSION.md.
@@ -63,7 +63,7 @@
   <Identity
       Name="sarjeesm.Docu-Search"
       Publisher="CN=02492365-8E44-4C1F-96C4-D778A335ACC1"
-      Version="1.7.26.0"
+      Version="1.8.0.0"
       ProcessorArchitecture="x64" />
 
   <!-- ============================================================

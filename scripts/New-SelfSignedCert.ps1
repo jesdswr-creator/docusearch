@@ -25,7 +25,7 @@
 #        .\scripts\build-release.ps1 -MakeMsix -Sign `
 #           -CertPfx .\DocuSearch.pfx -CertPassword "MySecret"
 #   3. Install the signed MSIX:
-#        Add-AppxPackage .\DocuSearch-1.7.26-x64.msix
+#        Add-AppxPackage .\DocuSearch-1.8.0-x64.msix
 #
 # Simpler alternative: make-msix.ps1 -Sign creates a matching cert
 # and signs the MSIX in one step.
@@ -88,5 +88,5 @@ Write-Host "       .\scripts\build-release.ps1 -MakeMsix -Sign \"
 Write-Host "         -CertPfx `"$pfxPath`" -CertPassword `"$Password`""
 Write-Host ""
 Write-Host "  3. Install the signed MSIX:"
-Write-Host "       Add-AppxPackage .\dist\DocuSearch-1.7.26-x64.msix"
+Write-Host "       Add-AppxPackage .\dist\DocuSearch-1.8.0-x64.msix"
 Write-Host "==========================================================" -ForegroundColor Yellow

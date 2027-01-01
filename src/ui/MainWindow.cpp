@@ -228,7 +228,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened,
     };
 
     setWindowTitle(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE")
-        ? QStringLiteral("Docu-Search Preview R5c (1.7.26 base) — Offline Document Search")
+        ? QStringLiteral("Docu-Search Preview %1 RC — Offline Document Search").arg(Constants::kAppVersion)
         : QString("%1 %2 - Offline Document Search").arg(Constants::kAppDisplayName, Constants::kAppVersion));
 
     // Frameless window so our custom title bar replaces the native one.
@@ -1157,7 +1157,7 @@ void MainWindow::buildTitleBar() {
     h->addWidget(appLogoLbl_);
 
     // Title text: "DocuSearch" (bold). No version subtitle — keep it minimal.
-    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5c") : QStringLiteral("Docu-Search"), titleBar_);
+    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview %1 RC").arg(Constants::kAppVersion) : QStringLiteral("Docu-Search"), titleBar_);
     titleBarText_->setObjectName("titleBarText");
     h->addWidget(titleBarText_);
 
@@ -4244,7 +4244,7 @@ void MainWindow::onAbout() {
                     "<hr>"
                     "<p style='font-size:14px; color:#666;'>&#10084; Made with love by <b>MinZ</b></p>"
                     "</div>")
-            .arg(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Preview R5c (1.7.26 base)") : QString(Constants::kAppVersion)));
+            .arg(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("%1 RC (preview)").arg(Constants::kAppVersion) : QString(Constants::kAppVersion)));
     } catch (...) {
         // Best-effort - never crash on about.
     }

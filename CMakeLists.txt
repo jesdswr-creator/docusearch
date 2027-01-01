@@ -20,7 +20,7 @@ cmake_minimum_required(VERSION 3.21)
 set(CMAKE_SYSTEM_VERSION 10.0.22621.0 CACHE STRING "Windows SDK version" FORCE)
 
 project(DocuSearch
-    VERSION 1.7.26
+    VERSION 1.8.0
     DESCRIPTION "Offline Intelligent Document Search & OCR System"
     LANGUAGES CXX
 )

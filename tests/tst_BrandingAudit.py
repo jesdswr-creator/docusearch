@@ -20,7 +20,7 @@ for p, values in {
                      '"Docu-Search is already running.', 'Close the other Docu-Search window',
                      'Docu-Search could not start.'],
     "src/ui/MainWindow.cpp": ['.arg(Constants::kAppDisplayName, Constants::kAppVersion)',
-        'Docu-Search Preview R5c (1.7.26 base)', 'QStringLiteral("Docu-Search"), titleBar_',
+        'Docu-Search Preview %1 RC', 'QStringLiteral("Docu-Search"), titleBar_',
         'new QLabel("Docu-Search", brand)', 'Close Docu-Search?', 'Welcome to Docu-Search',
         'Docu-Search uses Windows.Media.Ocr', 'Then restart Docu-Search.',
         'Database restored. Please restart Docu-Search.', 'About Docu-Search',
