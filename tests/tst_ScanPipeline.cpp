@@ -30,6 +30,8 @@
 #include <QtTest/QtTest>
 #include <QTemporaryDir>
 #include <QElapsedTimer>
+#include <QProcess>
+#include "../src/core/FileUtils.h"
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -302,6 +304,50 @@ private slots:
         QCOMPARE(lastAuto_.removedFiles,0);
         QCOMPARE(scalar("SELECT count(*) FROM Files;"),1);
         QVERIFY(QDir().rename(offline,root));
+    }
+
+    void noFollowWalkerSkipsJunctionAndExcludedTree() {
+        QVERIFY(makeFile("ordinary/inside.pdf","inside"));
+        QVERIFY(makeFile("excluded/deep/ignored.pdf","ignored"));
+        const QString external=dataDir_.filePath("outside-authorized-root");
+        QVERIFY(QDir().mkpath(external));
+        QFile outside(QDir(external).filePath("outside.pdf"));
+        QVERIFY(outside.open(QIODevice::WriteOnly));outside.write("outside");outside.close();
+        const QString link=dataRoot()+"/junction";
+#ifdef Q_OS_WIN
+        const QString command="mklink /J \""+QDir::toNativeSeparators(link)+"\" \""+
+                              QDir::toNativeSeparators(external)+"\"";
+        QProcess proc;proc.setProgram("cmd.exe");proc.setNativeArguments("/d /c "+command);proc.start();
+        QVERIFY(proc.waitForFinished(10000));
+        QVERIFY2(proc.exitCode()==0,proc.readAllStandardError().constData());
+#else
+        QVERIFY(QFile::link(external,link));
+#endif
+        const bool recognized=FileUtils::isReparsePoint(link);
+        const bool ancestor=FileUtils::hasReparseAncestor(QDir(link).filePath("outside.pdf"),dataRoot());
+        const bool nestedRootSafe=FileUtils::isSafeTraversalRoot(link);
+        QStringList indirect;
+        FileUtils::walkDirectory(link,{},[&](const QFileInfo& fi){indirect.append(fi.fileName());return true;});
+        QStringList found;
+        FileUtils::walkDirectory(dataRoot(),{dataRoot()+"/excluded"},[&](const QFileInfo& fi) {
+            found.append(fi.fileName()); return true;
+        });
+        auto paramsWithExclusion=params({dataRoot()});
+        paramsWithExclusion.excludedFolders={dataRoot()+"/excluded"};
+        const bool started=ctrl_->startAutoScan(paramsWithExclusion);
+        waitUntil([this]{return autoFired_;});
+        const int indexed=scalar("SELECT count(*) FROM Files;");
+        const int outsideRows=scalar("SELECT count(*) FROM Files WHERE filename='outside.pdf';");
+#ifdef Q_OS_WIN
+        const auto native=QDir::toNativeSeparators(link);
+        QVERIFY(RemoveDirectoryW(reinterpret_cast<LPCWSTR>(native.utf16())));
+#else
+        QVERIFY(QFile::remove(link));
+#endif
+        QVERIFY(recognized); QVERIFY(ancestor);QVERIFY(!nestedRootSafe);QVERIFY(indirect.isEmpty());QVERIFY(started);QVERIFY(autoFired_);
+        QCOMPARE(found,QStringList{"inside.pdf"});
+        QCOMPARE(indexed,1);QCOMPARE(outsideRows,0);
+        QVERIFY(QFileInfo(outside.fileName()).isFile());
     }
 
     void representativeUnchangedRescanBenchmark() {

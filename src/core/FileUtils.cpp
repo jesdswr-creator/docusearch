@@ -58,25 +58,76 @@ QString toNative(const QString& path) {
     return QDir::toNativeSeparators(path);
 }
 
+bool isReparsePoint(const QString& path) {
+    const QFileInfo fi(path);
+    if (fi.isSymLink()) return true;
+#ifdef Q_OS_WIN
+    // NTFS junctions, mount points and other reparse entries are not ordinary
+    // directories. Inspect their attributes without following the target.
+    QString native=QDir::toNativeSeparators(fi.absoluteFilePath());
+    if (!native.startsWith(QStringLiteral("\\\\?\\"))) {
+        if (native.startsWith(QStringLiteral("\\\\")))
+            native=QStringLiteral("\\\\?\\UNC\\")+native.mid(2);
+        else native=QStringLiteral("\\\\?\\")+native;
+    }
+    const DWORD attrs=GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    if (attrs==INVALID_FILE_ATTRIBUTES) return fi.exists(); // uncertain existing entry: fail closed
+    return (attrs&FILE_ATTRIBUTE_REPARSE_POINT)!=0;
+#else
+    return false;
+#endif
+}
+
+bool hasReparseAncestor(const QString& path,const QString& root) {
+    const QDir base(QFileInfo(root).absoluteFilePath());
+    const QString relative=base.relativeFilePath(QFileInfo(path).absoluteFilePath());
+    if (QDir::isAbsolutePath(relative)||relative==".."||relative.startsWith("../")) return true;
+    QString current=base.absolutePath();
+    if (isReparsePoint(current)) return true;
+    for (const auto& part:relative.split('/',Qt::SkipEmptyParts)) {
+        if (part==".") continue;
+        current=QDir(current).filePath(part);
+        if (isReparsePoint(current)) return true;
+    }
+    return false;
+}
+
+bool isSafeTraversalRoot(const QString& root) {
+    if (!QDir::isAbsolutePath(root)) return false;
+    const QString absolute=QDir::cleanPath(QDir::fromNativeSeparators(root));
+    QString boundary=QStringLiteral("/");
+#ifdef Q_OS_WIN
+    if (absolute.size()>=3 && absolute.at(1)==':' && absolute.at(2)=='/')
+        boundary=absolute.left(3);
+    else if (absolute.startsWith("//")) {
+        const auto parts=absolute.mid(2).split('/',Qt::SkipEmptyParts);
+        if (parts.size()<2) return false;
+        boundary="//"+parts.at(0)+"/"+parts.at(1);
+    } else return false;
+#endif
+    return !hasReparseAncestor(absolute,boundary);
+}
+
 void walkDirectory(const QString& root,
                    const QStringList& excludeDirs,
                    const std::function<bool(const QFileInfo&)>& callback) {
-    QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
-                    QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
-    while (it.hasNext()) {
-        it.next();
-        const QFileInfo info = it.fileInfo();
-        const QString abs = info.absoluteFilePath();
-
-        // Skip excluded subtree entirely.
-        if (isUnderAny(abs, excludeDirs)) continue;
-
-        // Skip hidden / system on Windows
-        if (info.isHidden()) continue;
-
-        if (info.isDir()) continue; // we only emit files
-
-        if (!callback(info)) return;
+    // Explicit stack: pruning before enumeration prevents walking excluded
+    // subtrees and following links outside the authorized folder.
+    const QString absolute=QFileInfo(root).absoluteFilePath();
+    if (!isSafeTraversalRoot(root)||isUnderAny(absolute,excludeDirs)||!QFileInfo(absolute).isDir()) return;
+    QStringList pending{absolute};
+    while (!pending.isEmpty()) {
+        const QString folder=pending.takeLast();
+        if (isUnderAny(folder,excludeDirs)||hasReparseAncestor(folder,absolute)) continue;
+        QDirIterator it(folder,QDir::Files|QDir::Dirs|QDir::NoDotAndDotDot,QDirIterator::NoIteratorFlags);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo info=it.fileInfo();
+            const QString abs=info.absoluteFilePath();
+            if (isUnderAny(abs,excludeDirs)||info.isHidden()||isReparsePoint(abs)) continue;
+            if (info.isDir()) pending.append(abs);
+            else if (info.isFile()&&!hasReparseAncestor(abs,absolute)&&!callback(info)) return;
+        }
     }
 }
 

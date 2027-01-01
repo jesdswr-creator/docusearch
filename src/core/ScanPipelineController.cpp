@@ -42,7 +42,7 @@ bool confirmedAbsent(const QString& path,const QString& root) {
 #else
     fs::path probe(path.toStdString()), boundary(root.toStdString());
 #endif
-    if (path.isEmpty()) return false;
+    if (path.isEmpty() || FileUtils::hasReparseAncestor(path,root)) return false;
     std::error_code ec;
     const auto status=fs::symlink_status(probe,ec);
     if (fs::exists(status)) return false;
@@ -302,7 +302,7 @@ bool ScanPipelineController::startAutoScan(const ScanParams& params) {
                 // DO NOT prune - pruning would wipe the entire index for
                 // it and the files would have to be re-extracted from
                 // scratch on return. Skip and report instead.
-                if (!QDir(root).exists() || !QFileInfo(root).isReadable()) { ++stats->unavailable; continue; }
+                if (!QDir(root).exists() || !QFileInfo(root).isReadable() || !FileUtils::isSafeTraversalRoot(root)) { ++stats->unavailable; continue; }
 
                 // ---- Pass 1: walk + upsert, remembering what we saw ----
                 QSet<QString> seen;              // case-folded native paths

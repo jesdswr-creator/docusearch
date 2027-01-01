@@ -425,15 +425,15 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
     auto* rebuildNote = new QLabel(
         "Embeddings created by older DocuSearch versions were computed\n"
         "from only the first ~500 characters of each document. Rebuilding\n"
-        "recomputes every embedding from the FULL text for sharper AI\n"
+        "rebuilds the document embedding and up to 50 overlapping text chunks\n"
         "results. Keyword search is NOT affected during the rebuild.", this);
     rebuildNote->setWordWrap(true);
     embLay->addWidget(rebuildNote);
 
-    auto* rebuildBtn = new QPushButton("Rebuild All AI Embeddings (Full Quality)", this);
+    auto* rebuildBtn = new QPushButton("Rebuild All AI Embeddings", this);
     rebuildBtn->setToolTip(
         "Deletes ALL stored AI embeddings and regenerates them from the\n"
-        "complete document text. Use after upgrading from an older version,\n"
+        "indexed text, within the model and chunk limits. Use after upgrading,\n"
         "or whenever AI results feel imprecise. Progress shows in the\n"
         "status bar; large libraries take a while.");
     embLay->addWidget(rebuildBtn);
@@ -442,7 +442,7 @@ SettingsDialog::SettingsDialog(const AppSettings& current,
         const auto answer = QMessageBox::question(
             this, "Rebuild AI Embeddings",
             "Delete ALL existing AI embeddings and rebuild them from the\n"
-            "full document text?\n\n"
+            "indexed text (up to 50 chunks per file)?\n\n"
             "  - AI (semantic) results return gradually as the rebuild\n"
             "    progresses; keyword search is not affected.\n"
             "  - Large libraries can take from minutes to a few hours.\n"
@@ -717,12 +717,6 @@ void SettingsDialog::onApply() {
 void SettingsDialog::onBackupNow() {
     const QString path = QFileDialog::getExistingDirectory(this, "Backup destination");
     if (path.isEmpty()) return;
-
-    // Force SQLite to flush the WAL into the main .db file before zipping.
-    // Otherwise the zipped .db would be missing the most recent writes.
-    if (db_) {
-        db_->exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    }
 
     BackupManager bm;
     const QString out = bm.backup(Config::instance().dbPath(), path);

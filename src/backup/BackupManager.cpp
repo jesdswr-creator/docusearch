@@ -26,6 +26,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QTemporaryDir>
+#include <QElapsedTimer>
+#include <QThread>
+#include <QUuid>
+#include <QCryptographicHash>
+#include <sqlite3.h>
 
 namespace DocuSearch {
 
@@ -51,58 +57,109 @@ int compressorTimeoutMs(qint64 payloadBytes) {
 BackupManager::BackupManager(QObject* parent) : QObject(parent) {}
 
 QString BackupManager::backup(const QString& dbPath, const QString& backupDir) {
-    QDir().mkpath(backupDir);
-    const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
-    const QString outZip = backupDir + "/docusearch_backup_" + stamp + ".zip";
-
-    // Write a small manifest alongside.
+    const QFileInfo dbInfo(dbPath);
+    if (!dbInfo.isFile() || !QDir().mkpath(backupDir)) {
+        DS_ERROR("Backup", "Source database or backup directory is unavailable");
+        return {};
+    }
+    // Private same-volume staging. Copying an open .db or checkpointing WAL
+    // does not guarantee a consistent snapshot when another writer is active.
+    QTemporaryDir stage(QDir(backupDir).filePath(".docusearch-backup-XXXXXX"));
+    if (!stage.isValid()) {
+        DS_ERROR("Backup", "Cannot create backup staging directory");
+        return {};
+    }
+    const QString snapshot=stage.filePath(dbInfo.fileName());
+    sqlite3* source=nullptr;
+    sqlite3* target=nullptr;
+    bool copied=false;
+    if (sqlite3_open_v2(dbPath.toUtf8().constData(),&source,
+                        SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX,nullptr)==SQLITE_OK &&
+        sqlite3_open_v2(snapshot.toUtf8().constData(),&target,
+                        SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,nullptr)==SQLITE_OK) {
+        sqlite3_busy_timeout(source,1000);
+        sqlite3_busy_timeout(target,1000);
+        if (auto* copy=sqlite3_backup_init(target,"main",source,"main")) {
+            QElapsedTimer timer;timer.start();
+            int rc=SQLITE_OK;
+            const int timeout=compressorTimeoutMs(dbInfo.size());
+            do {
+                rc=sqlite3_backup_step(copy,256);
+                if (rc==SQLITE_BUSY || rc==SQLITE_LOCKED) QThread::msleep(50);
+            } while ((rc==SQLITE_OK || rc==SQLITE_BUSY || rc==SQLITE_LOCKED)
+                     && timer.elapsed()<timeout);
+            const int finish=sqlite3_backup_finish(copy);
+            copied=(rc==SQLITE_DONE && finish==SQLITE_OK);
+        }
+    }
+    if (target) sqlite3_close(target);
+    if (source) sqlite3_close(source);
+    const qint64 dbBytes=QFileInfo(snapshot).size();
+    if (!copied || dbBytes<=0) {
+        DS_ERROR("Backup", "SQLite online backup could not create a consistent snapshot");
+        return {};
+    }
+    QFile db(snapshot);
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    if (!db.open(QIODevice::ReadOnly) || !digest.addData(&db)) {
+        DS_ERROR("Backup", "Cannot read the completed database snapshot");
+        return {};
+    }
+    db.close();
+    const QString stamp=QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz");
     QJsonObject manifest;
-    manifest["app"]      = "DocuSearch";
-    manifest["version"]  = QString::fromLatin1(Constants::kAppVersion);
-    manifest["timestamp"]= stamp;
-    manifest["dbSize"]   = QFileInfo(dbPath).size();
-    const QByteArray manifestJson = QJsonDocument(manifest).toJson(QJsonDocument::Indented);
-    QFile mf(backupDir + "/manifest.json");
-    if (mf.open(QIODevice::WriteOnly)) mf.write(manifestJson);
-
-    // Use PowerShell on Windows, `zip` on Linux.
-    const qint64 dbBytes = QFileInfo(dbPath).size();
+    manifest["app"]="DocuSearch";
+    manifest["version"]=QString::fromLatin1(Constants::kAppVersion);
+    manifest["timestamp"]=stamp;
+    manifest["dbSize"]=dbBytes;
+    manifest["sha256"]=QString::fromLatin1(digest.result().toHex());
+    const QString manifestPath=stage.filePath("manifest.json");
+    const QByteArray json=QJsonDocument(manifest).toJson(QJsonDocument::Indented);
+    QFile mf(manifestPath);
+    if (!mf.open(QIODevice::WriteOnly) || mf.write(json)!=json.size() || !mf.flush()) {
+        DS_ERROR("Backup", "Cannot write backup manifest");
+        return {};
+    }
+    // Explicitly close both inputs before the Windows compressor opens them.
+    mf.close();
+    const QString archive=stage.filePath("archive.zip");
+    const QString outZip=QDir(backupDir).filePath("docusearch_backup_"+stamp+"-"+
+                       QUuid::createUuid().toString(QUuid::WithoutBraces).left(8)+".zip");
     QProcess proc;
 #ifdef Q_OS_WIN
-    const QString script = QString(
-        "Compress-Archive -Force -Path %1,%2 -DestinationPath %3")
-        .arg(psQuote(dbPath), psQuote(backupDir + "/manifest.json"),
-             psQuote(outZip));
-    proc.start("powershell", {"-NoProfile", "-Command", script});
+    const QString script=QString(
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+        "$z=[IO.Compression.ZipFile]::Open(%3,[IO.Compression.ZipArchiveMode]::Create); "
+        "try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,%1,%4,[IO.Compression.CompressionLevel]::Optimal); "
+        "[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,%2,'manifest.json',[IO.Compression.CompressionLevel]::Optimal) } "
+        "finally { $z.Dispose() }")
+        .arg(psQuote(snapshot),psQuote(manifestPath),psQuote(archive),psQuote(dbInfo.fileName()));
+    proc.start("powershell.exe",{"-NoProfile","-NonInteractive","-Command",script});
 #else
-    proc.start("zip", {"-j", outZip, dbPath, backupDir + "/manifest.json"});
+    proc.start("zip",{"-j",archive,snapshot,manifestPath});
 #endif
     if (!proc.waitForStarted(3000)) {
-        DS_ERROR("Backup", "Failed to start compressor");
+        DS_ERROR("Backup","Failed to start compressor");
         return {};
     }
     if (!proc.waitForFinished(compressorTimeoutMs(dbBytes))) {
-        proc.kill();
-        DS_ERROR("Backup", "Compressor timeout");
+        proc.kill();proc.waitForFinished(3000);
+        DS_ERROR("Backup","Compressor timeout");
         return {};
     }
-    // waitForFinished() success is not compressor success: a failing
-    // Compress-Archive still exits normally with a nonzero exit code
-    // and no usable archive. Verify the exit, then gate on the output.
-    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-        const QString errTail = QString::fromUtf8(
-            proc.readAllStandardError().left(400));
-        DS_ERROR("Backup", QString("Compressor failed (rc=%1): %2")
-                               .arg(proc.exitCode()).arg(errTail));
-        QFile::remove(outZip);
+    const QString errTail=QString::fromUtf8(proc.readAllStandardError().left(400));
+    if (proc.exitStatus()!=QProcess::NormalExit || proc.exitCode()!=0 ||
+        !QFileInfo(archive).isFile() || QFileInfo(archive).size()<=0) {
+        DS_ERROR("Backup",QString("Compressor failed or archive missing (rc=%1): %2")
+                 .arg(proc.exitCode()).arg(errTail));
         return {};
     }
-    if (!QFileInfo(outZip).isFile() || QFileInfo(outZip).size() <= 0) {
-        DS_ERROR("Backup",
-                 "Compressor reported success but produced no archive");
+    // Publish only a completed archive; no partially written ZIP in backupDir.
+    if (!QFile::rename(archive,outZip)) {
+        DS_ERROR("Backup","Cannot move completed backup archive into destination");
         return {};
     }
-    DS_INFO("Backup", "Created: " + outZip);
+    DS_INFO("Backup","Created: "+outZip);
     return outZip;
 }
 
@@ -123,21 +180,20 @@ bool BackupManager::restore(const QString& backupFile, const QString& dbPath,
     // Expand into a same-volume temp dir first: the live database is
     // not touched until a valid, verified copy exists. Same volume
     // keeps the final move a rename instead of a cross-device copy.
-    const QString tmp = dbInfo.absolutePath()
-                        + QStringLiteral("/restore_tmp");
-    const auto discardTmp = [&tmp]() { QDir(tmp).removeRecursively(); };
-    discardTmp();   // stale temp from an older attempt
-    if (!QDir().mkpath(tmp))
-        return fail("cannot create temporary restore directory");
+    QTemporaryDir temporary(QDir(dbInfo.absolutePath()).filePath(".docusearch-restore-XXXXXX"));
+    if (!temporary.isValid()) return fail("cannot create temporary restore directory");
+    const QString tmp=temporary.path();
+    const auto discardTmp=[]() {}; // RAII cleanup of only our own unique staging directory
     const QString expandedDb =
         tmp + "/" + dbInfo.fileName();
 
     QProcess proc;
 #ifdef Q_OS_WIN
     const QString script = QString(
-        "Expand-Archive -Force -Path %1 -DestinationPath %2")
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+        "[IO.Compression.ZipFile]::ExtractToDirectory(%1,%2)")
         .arg(psQuote(backupFile), psQuote(tmp));
-    proc.start("powershell", {"-NoProfile", "-Command", script});
+    proc.start("powershell.exe", {"-NoProfile", "-NonInteractive", "-Command", script});
 #else
     proc.start("unzip", {"-o", backupFile, "-d", tmp});
 #endif
@@ -177,6 +233,35 @@ bool BackupManager::restore(const QString& backupFile, const QString& dbPath,
             return fail("archive database is not a valid SQLite file");
         }
     }
+
+    // New backups carry the exact snapshot SHA-256. Older ZIPs remain
+    // readable; all candidates must also pass SQLite quick_check.
+    QFile mf(QDir(tmp).filePath("manifest.json"));
+    if (mf.exists()) {
+        if (!mf.open(QIODevice::ReadOnly)) return fail("cannot read backup manifest");
+        const auto manifest=QJsonDocument::fromJson(mf.readAll()).object();
+        mf.close();
+        const auto expected=manifest.value("sha256").toString();
+        if (!expected.isEmpty()) {
+            QFile file(expandedDb);
+            QCryptographicHash digest(QCryptographicHash::Sha256);
+            if (!file.open(QIODevice::ReadOnly) || !digest.addData(&file) ||
+                QString::fromLatin1(digest.result().toHex())!=expected.toLower())
+                return fail("database snapshot checksum mismatch");
+        }
+    }
+    sqlite3* check=nullptr;
+    sqlite3_stmt* query=nullptr;
+    bool valid=false;
+    if (sqlite3_open_v2(expandedDb.toUtf8().constData(),&check,SQLITE_OPEN_READONLY,nullptr)==SQLITE_OK
+        && sqlite3_prepare_v2(check,"PRAGMA quick_check;",-1,&query,nullptr)==SQLITE_OK
+        && sqlite3_step(query)==SQLITE_ROW) {
+        const auto* value=sqlite3_column_text(query,0);
+        valid=value && QByteArray(reinterpret_cast<const char*>(value))=="ok";
+    }
+    sqlite3_finalize(query);
+    if (check) sqlite3_close(check);
+    if (!valid) return fail("database integrity check failed");
 
     // Swap: clear the WAL sidecars, move the old file aside, move the
     // new one in. Each step rolls the previous one back on failure, so

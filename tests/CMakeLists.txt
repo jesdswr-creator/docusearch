@@ -262,3 +262,12 @@ if(MSVC AND DOCUSEARCH_HAS_PDFIUM)
     target_compile_options(tst_ExtractorFuzz PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
     add_test(NAME tst_ExtractorFuzz COMMAND tst_ExtractorFuzz)
 endif()
+
+# R5: real online/WAL snapshot and archive round-trip, isolated temp files.
+add_executable(tst_BackupManager tst_BackupManager.cpp
+    ../src/backup/BackupManager.cpp ../src/core/Logger.cpp)
+target_link_libraries(tst_BackupManager PRIVATE Qt6::Test Qt6::Core SQLite::SQLite3)
+if(MSVC)
+    target_compile_options(tst_BackupManager PRIVATE /permissive- /W3 /utf-8 /Zc:__cplusplus)
+endif()
+add_test(NAME tst_BackupManager COMMAND tst_BackupManager)

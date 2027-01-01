@@ -340,6 +340,12 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
     // button's "Stop Extracting" cancel covers OCR too.
     m_ocrReceived = 0;
     m_ocrExpected = 0;
+    if (m_pathGate) {
+        for (auto it=ocrTodo.begin();it!=ocrTodo.end();) {
+            if (!m_pathGate(it->path)) it=ocrTodo.erase(it);
+            else ++it;
+        }
+    }
     if (!ocrTodo.isEmpty()) {
         if (m_ocrEnqueue) {
             const int queued = m_ocrEnqueue(ocrTodo);
@@ -492,6 +498,13 @@ void ExtractionController::startSessionInternal(QList<ExtractionTodo> todo,
         }
 
         const ExtractionTodo& item = state->todo[state->idx];
+        // Recheck the configured scope immediately before reading indexed
+        // paths: an old row or moved junction may no longer be admissible.
+        if (m_pathGate && !m_pathGate(item.path)) {
+            ++state->idx;
+            ++state->failed;
+            return;
+        }
         QFileInfo fi(item.path);
         emit statusMessage(
             QString("Extracting: %1 (%2/%3)...")

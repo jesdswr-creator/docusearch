@@ -23,8 +23,12 @@ bool isUnderAny(const QString& path, const QStringList& excludes);
 // Convert to native separators.
 QString toNative(const QString& path);
 
-// Iterate a directory recursively. callback returns false to abort.
-// Skips entries that match `excludeDirs` (absolute prefix match).
+// No-follow traversal: skip symlinks, junctions and other reparse entries.
+bool isReparsePoint(const QString& path);
+bool hasReparseAncestor(const QString& path,const QString& root);
+bool isSafeTraversalRoot(const QString& root);
+// Iterate ordinary directories recursively; prune excluded subtrees before traversal.
+// callback returns false to abort.
 void walkDirectory(const QString& root,
                    const QStringList& excludeDirs,
                    const std::function<bool(const QFileInfo&)>& callback);

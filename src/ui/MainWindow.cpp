@@ -385,8 +385,9 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
         // Settings-driven admissibility (the controller adds the
         // constant extension allowlist + existence checks itself).
         for (const QString& drive : settings_.indexedDrives) {
-            if (p.startsWith(drive, Qt::CaseInsensitive)) {
-                if (FileUtils::isUnderAny(p, settings_.excludedFolders))
+            if (FileUtils::isUnderAny(p,{drive}) && FileUtils::isSafeTraversalRoot(drive)) {
+                if (FileUtils::isUnderAny(p, settings_.excludedFolders) ||
+                    FileUtils::hasReparseAncestor(p,drive))
                     return false;
                 const QString e = FileUtils::extensionOf(p).toLower();
                 return !normalizedExtSet(settings_.excludedExtensions).contains(e);
@@ -2551,10 +2552,7 @@ void MainWindow::maybeRunAutomaticBackup() {
     const QString dbPath = Config::instance().dbPath();
     if (QFileInfo(dbPath).size() <= 0) return;   // nothing to back up yet
 
-    // Flush the WAL into the main file first (fast, UI thread) so the
-    // zipped database carries the most recent writes.
-    db_->exec("PRAGMA wal_checkpoint(TRUNCATE);");
-
+    // BackupManager snapshots committed WAL contents using its own connection.
     const QString dir = Config::instance().dataDir()
                         + QStringLiteral("/backups");
     autoBackupInFlight_ = true;
