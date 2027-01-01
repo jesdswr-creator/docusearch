@@ -196,6 +196,7 @@ if(MSVC)
     target_link_libraries(tst_OcrHelper PRIVATE
         Qt6::Test
         Qt6::Core
+        Qt6::Gui
     )
     target_compile_definitions(tst_OcrHelper PRIVATE
         QT_DISABLE_DEPRECATED_BEFORE=0x060000
@@ -209,6 +210,7 @@ if(MSVC)
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(tst_OcrHelper PRIVATE /permissive- /W3 /utf-8 /EHa /Zc:__cplusplus)
     add_test(NAME tst_OcrHelper COMMAND tst_OcrHelper)
+    set_tests_properties(tst_OcrHelper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # ---- Extractor fuzz test (verifies SEH protection) --------------------

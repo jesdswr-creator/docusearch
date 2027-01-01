@@ -108,6 +108,7 @@ namespace OcrStatus {
     constexpr const char* kPending  = "pending";
     constexpr const char* kRunning  = "running";
     constexpr const char* kDone     = "done";
+    constexpr const char* kNoText   = "no_text";
     constexpr const char* kFailed   = "failed";
     constexpr const char* kSkipped  = "skipped";
     constexpr const char* kNotNeeded= "not_needed";

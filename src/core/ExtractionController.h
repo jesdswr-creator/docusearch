@@ -47,6 +47,7 @@
 #include "documents/IDocumentExtractor.h"   // ExtractionResult
 #include "database/Database.h"
 #include "DuplicateExtractionGuard.h"
+#include "../ocr/OcrResult.h"
 
 class QTimer;
 class QFutureWatcherBase;
@@ -172,7 +173,7 @@ public:
     // One OCR result landed. Writes DocumentText/SearchIndex/Files
     // exactly as the pre-split MainWindow::onOcrTaskCompleted did and
     // ends the session when the last expected result arrives.
-    void noteOcrResult(qint64 fileId, const QString& text, bool ok);
+    bool noteOcrResult(qint64 fileId, const OcrResult& result, bool accountSession = true);
 
     // ---- single-file pipeline (watcher add/modify) -----------------
     // Upserts the Files row, extracts content inline, refreshes the
@@ -288,6 +289,7 @@ private:
     // OCR accounting for the current session.
     int         m_ocrExpected = 0;
     int         m_ocrReceived = 0;
+    int         m_ocrTextCount = 0, m_ocrNoTextCount = 0, m_ocrErrors = 0;
 
     // Shared per-session accumulator (todo + counters + generation).
     QSharedPointer<SessionState> m_session;

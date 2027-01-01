@@ -17,6 +17,7 @@ struct sqlite3_stmt;
 namespace DocuSearch {
 
 class Database;
+struct OcrOutcomeCounts { bool valid=false; qint64 text=0, noText=0, errors=0, unclassifiedFailed=0; };
 
 class FileRepository : public QObject {
     Q_OBJECT
@@ -57,6 +58,7 @@ public:
 
     // Count files by indexing status.
     qint64 countByStatus(const QString& status) const;
+    OcrOutcomeCounts countOcrOutcomes() const;
 
     // v1.7.14: dashboard stat chips — files with extracted text and files
     // with at least one AI vector (whole-document or chunked), in one

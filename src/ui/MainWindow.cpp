@@ -225,7 +225,7 @@ MainWindow::MainWindow(std::unique_ptr<Database> preopened, QWidget* parent)
     };
 
     setWindowTitle(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE")
-        ? QStringLiteral("Docu-Search Preview R5b (1.7.26 base) — Offline Document Search")
+        ? QStringLiteral("Docu-Search Preview R5c (1.7.26 base) — Offline Document Search")
         : QString("%1 %2 - Offline Document Search").arg(Constants::kAppName, Constants::kAppVersion));
 
     // Frameless window so our custom title bar replaces the native one.
@@ -1148,7 +1148,7 @@ void MainWindow::buildTitleBar() {
     h->addWidget(appLogoLbl_);
 
     // Title text: "DocuSearch" (bold). No version subtitle — keep it minimal.
-    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5b") : QStringLiteral("DocuSearch"), titleBar_);
+    titleBarText_ = new QLabel(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Docu-Search Preview R5c") : QStringLiteral("DocuSearch"), titleBar_);
     titleBarText_->setObjectName("titleBarText");
     h->addWidget(titleBarText_);
 
@@ -2646,11 +2646,12 @@ void MainWindow::showStatsAndHealth() {
             if (f.exists()) dbBytes += f.size();
         }
     }
-    auto* summary = new QLabel(
-        QStringLiteral("Total files: %1\nDatabase size: %2")
-            .arg(repo_ ? repo_->totalFiles() : 0)
-            .arg(Utils::formatFileSize(dbBytes)),
-        &dlg);
+    const auto outcomes = repo_ ? repo_->countOcrOutcomes() : OcrOutcomeCounts{};
+    QString summaryText = QStringLiteral("Total files: %1\nDatabase size: %2")
+        .arg(repo_ ? repo_->totalFiles() : 0).arg(Utils::formatFileSize(dbBytes));
+    if (outcomes.valid) summaryText += QStringLiteral("\nOCR recognized text: %1  |  No text recognized: %2\nOCR errors: %3  |  Older/other failed: %4")
+        .arg(outcomes.text).arg(outcomes.noText).arg(outcomes.errors).arg(outcomes.unclassifiedFailed);
+    auto* summary = new QLabel(summaryText, &dlg);
     summary->setWordWrap(true);
     v->addWidget(summary);
 
@@ -3011,9 +3012,9 @@ void MainWindow::requestAutoExtract() {
 // ExtractionController::noteOcrResult (headless, wiring-tested); this
 // slot stays as the OCR pool's delivery target and forwards.
 // ============================================================
-void MainWindow::onOcrTaskCompleted(qint64 fileId, const QString& text, bool ok) {
+void MainWindow::onOcrTaskCompleted(qint64 fileId, const DocuSearch::OcrResult& result) {
     if (extractionController_)
-        extractionController_->noteOcrResult(fileId, text, ok);
+        extractionController_->noteOcrResult(fileId, result);
 }
 
 bool MainWindow::ocrWorkOutstanding() const {
@@ -3999,217 +4000,59 @@ void MainWindow::onOcrThisFile(const QString& path) {
     ocrThisFileInFlight_ = true;
     statusBar()->showMessage("Running OCR...", 0);
 
-    struct OcrOutcome {
-        bool helperMissing = false;
-        bool openFailed = false;
-        QString openError;
-        QString text;
-    };
-
-    QFuture<OcrOutcome> future = QtConcurrent::run(
-        [filePath, ext, isImage, isPdf]() {
-        OcrOutcome out;
-
-        // Use the singleton — this way the available_ flag persists
-        // across calls (the status bar indicator and the OCR button
-        // share the same engine state). WindowsOcrEngine is designed
-        // to be driven from worker threads (the OCR pool does it).
-        WindowsOcrEngine& ocrEngine = WindowsOcrEngine::instance();
-        if (!ocrEngine.init()) {
-            out.helperMissing = true;
-            return out;
-        }
-        // Don't check isAvailable() — the cached flag may be stale.
-        // Just try OCR silently. If it fails, empty text will be shown
-        // as the result, and the helper's stderr updates the flag.
-
-        if (isImage) {
-            out.text = ocrEngine.ocrFile(filePath);
-            return out;
-        }
+    const QFileInfo initialFile(filePath);
+    const qint64 initialSize = initialFile.size();
+    const QDateTime initialModified = initialFile.lastModified();
+    QFuture<OcrResult> future = QtConcurrent::run([filePath, isImage]() {
+        WindowsOcrEngine& engine = WindowsOcrEngine::instance();
+        if (!engine.init()) return OcrResult::failure(QStringLiteral("OCR helper not found"));
+        if (isImage) return engine.ocrFile(filePath);
 #ifdef DOCUSEARCH_HAS_PDFIUM
-        // For PDFs: render each page to image via PDFium, save as
-        // temp PNG, then OCR each page via the helper exe.
         try {
             PdfiumDocument doc;
-            if (!doc.loadFromFile(filePath) || doc.pageCount() == 0) {
-                out.openFailed = true;
-                out.openError = doc.lastError();
-                return out;
+            if (!doc.loadFromFile(filePath) || doc.pageCount() == 0)
+                return OcrResult::failure(QStringLiteral("Cannot open PDF"));
+            OcrPageResults pages;
+            const int pageCount = qMin(doc.pageCount(), Constants::kMaxPdfOcrPages);
+            for (int i = 0; i < pageCount; ++i) {
+                const auto image=doc.renderPage(i, double(Constants::kPdfOcrDpi));
+                if(image.isNull()) pages.add(OcrResult::failure(QStringLiteral("Cannot render PDF page")));
+                else pages.add(engine.ocrImage(image));
             }
-
-            const int dpi = 96;  // lower DPI for OCR speed
-            const int pageTotal = doc.pageCount();
-            const int maxPages =
-                (pageTotal < 10) ? pageTotal : 10;  // max 10 pages
-
-            for (int i = 0; i < maxPages; ++i) {
-                try {
-                    const QImage qimg = doc.renderPage(i, dpi);
-                    if (qimg.isNull()) continue;
-
-                    // Save page as temp PNG and OCR it.
-                    // Use native separators: the OCR helper exe calls
-                    // WinRT StorageFile::GetFileFromPathAsync which
-                    // rejects forward slashes with the misleading
-                    // "The path contains one or more invalid
-                    // characters" error. (Note: ocrFile() also
-                    // normalizes defensively, but doing it here keeps
-                    // the tempPath we log / remove consistent with
-                    // what we pass to the helper.)
-                    QString tempPath = QDir::toNativeSeparators(
-                        QDir::tempPath() + "/docusearch_ocr_page_" +
-                        QString::number(i) + ".png");
-                    qimg.save(tempPath, "PNG");
-
-                    QString pageText = ocrEngine.ocrFile(tempPath);
-                    QFile::remove(tempPath);
-
-                    if (!pageText.isEmpty()) {
-                        out.text += pageText + "\n";
-                    }
-                } catch (...) {
-                    // Skip this page
-                }
-            }
-        } catch (...) {
-            out.openFailed = true;
-            out.openError = QStringLiteral("PDF rendering failed");
-        }
+            return pages.result();
+        } catch (...) { return OcrResult::failure(QStringLiteral("PDF OCR failed")); }
+#else
+        return OcrResult::failure(QStringLiteral("PDF OCR engine unavailable"));
 #endif
-        return out;
     });
-
-    auto* watcher = new QFutureWatcher<OcrOutcome>(this);
-    connect(watcher, &QFutureWatcher<OcrOutcome>::finished, this,
-            [this, watcher, fileId, filePath, ext]() {
-        const OcrOutcome out = watcher->result();
-        watcher->deleteLater();
-        ocrThisFileInFlight_ = false;
-
-        if (out.helperMissing) {
-            statusBar()->showMessage("OCR helper not found.", 5000);
-            QMessageBox::information(this, "OCR",
-                "OCR helper (docusearch_ocr_helper.exe) not found.\n"
-                "Make sure it's in the same folder as DocuSearch.exe.");
-            return;
+    auto* watcher = new QFutureWatcher<OcrResult>(this);
+    connect(watcher,&QFutureWatcher<OcrResult>::finished,this,[this,watcher,fileId,filePath,initialSize,initialModified]() {
+        const OcrResult out=watcher->result(); watcher->deleteLater(); ocrThisFileInFlight_=false;
+        if (out.isCancelled()) { statusBar()->showMessage("OCR cancelled.",5000); return; }
+        const QFileInfo now(filePath);
+        FileRecord current;
+        // Do not write an OCR result into a changed file, deleted row, or
+        // another document selected while the asynchronous request ran.
+        if(!repo_ || !repo_->getById(fileId,current) || !now.exists() ||
+           FileUtils::toNative(current.path).compare(FileUtils::toNative(filePath),Qt::CaseInsensitive)!=0 ||
+           now.size()!=initialSize || now.lastModified()!=initialModified) {
+            statusBar()->showMessage("File changed while OCR ran; result not saved.",5000);return;
         }
-        if (out.openFailed) {
-            statusBar()->showMessage(
-                out.openError.isEmpty()
-                    ? QStringLiteral("OCR: failed to open PDF.")
-                    : QStringLiteral("OCR: %1.").arg(out.openError),
-                5000);
-            return;
+        if (!extractionController_ || !extractionController_->noteOcrResult(fileId,out,false)) {
+            statusBar()->showMessage("OCR result could not be saved.",5000);return;
         }
-        const QString ocrText = out.text;
-
-        if (ocrText.isEmpty()) {
-            statusBar()->showMessage("OCR: no text recognized.", 5000);
-            QMessageBox::information(this, "OCR",
-                "No text was recognized.\n\n"
-                "This could mean:\n"
-                "  - The OCR helper (docusearch_ocr_helper.exe) is missing\n"
-                "  - No OCR languages are installed in Windows\n"
-                "    (Settings > Time & Language > Language >\n"
-                "     Add a language > Optical character recognition)\n"
-                "  - The image quality is too low\n"
-                "  - The file doesn't contain recognizable text");
-            return;
+        if (selectedFileId_==fileId && selectedPath_==filePath) {
+            onFileSelected(fileId,filePath);
+            if (out.outcome==OcrOutcome::Text && previewPane_) previewPane_->setVisible(true);
         }
-
-        // Save OCR text to database (UI thread, main connection).
-        try {
-            sqlite3* raw = db_->raw();
-            if (raw) {
-                QByteArray textBytes = ocrText.toUtf8();
-                qint64 now = QDateTime::currentSecsSinceEpoch();
-
-                sqlite3_stmt* upd = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "INSERT INTO DocumentText (file_id, extracted_text, "
-                    "  text_source, char_count, updated_at) "
-                    "VALUES (?1, ?2, 'ocr', ?3, ?4) "
-                    "ON CONFLICT(file_id) DO UPDATE SET "
-                    "  extracted_text=excluded.extracted_text, "
-                    "  text_source='ocr', "
-                    "  char_count=excluded.char_count, "
-                    "  updated_at=excluded.updated_at;",
-                    -1, &upd, nullptr);
-                if (upd) {
-                    sqlite3_bind_int64(upd, 1, fileId);
-                    sqlite3_bind_text(upd, 2, textBytes.constData(), -1,
-                                      SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(upd, 3, ocrText.size());
-                    sqlite3_bind_int64(upd, 4, now);
-                    sqlite3_step(upd);
-                    sqlite3_finalize(upd);
-                }
-
-                // v1.7.24: prepared (was QString::arg interpolation).
-                sqlite3_stmt* st = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "UPDATE Files SET indexing_status='content_done', "
-                    "ocr_status='done' WHERE id=?1;",
-                    -1, &st, nullptr);
-                if (st) {
-                    sqlite3_bind_int64(st, 1, fileId);
-                    sqlite3_step(st);
-                    sqlite3_finalize(st);
-                }
-
-                sqlite3_stmt* del = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "DELETE FROM SearchIndex WHERE file_id=?1;",
-                    -1, &del, nullptr);
-                if (del) {
-                    sqlite3_bind_int64(del, 1, fileId);
-                    sqlite3_step(del);
-                    sqlite3_finalize(del);
-                }
-                QFileInfo fi(filePath);
-                QByteArray fn = fi.fileName().toUtf8();
-                QByteArray pth = filePath.toUtf8();
-                QByteArray ext2 = ext.toUtf8();
-                sqlite3_stmt* ins = nullptr;
-                sqlite3_prepare_v2(raw,
-                    "INSERT INTO SearchIndex (filename, content, path, "
-                    "  extension, file_id) VALUES (?1, ?2, ?3, ?4, ?5);",
-                    -1, &ins, nullptr);
-                if (ins) {
-                    sqlite3_bind_text(ins, 1, fn.constData(), -1,
-                                      SQLITE_TRANSIENT);
-                    sqlite3_bind_text(ins, 2, textBytes.constData(), -1,
-                                      SQLITE_TRANSIENT);
-                    sqlite3_bind_text(ins, 3, pth.constData(), -1,
-                                      SQLITE_TRANSIENT);
-                    sqlite3_bind_text(ins, 4, ext2.constData(), -1,
-                                      SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(ins, 5, fileId);
-                    sqlite3_step(ins);
-                    sqlite3_finalize(ins);
-                }
-            }
-        } catch (...) {
-            // DB save failure is non-fatal
+        if (out.outcome==OcrOutcome::NoText) {
+            statusBar()->showMessage("OCR complete: no text recognized in processed pages/image. Filename search remains available.",8000);
+        } else if (out.outcome==OcrOutcome::Error) {
+            statusBar()->showMessage(QStringLiteral("OCR failed: %1").arg(out.diagnostic),8000);
+        } else {
+            statusBar()->showMessage(QString("OCR complete: %1 characters recognized.").arg(out.text.size()),5000);
         }
-
-        previewPane_->setExtractedText(ocrText);
-        previewPane_->setDocumentText(ocrText);
-        // OCR results are text — surface them even when the selected
-        // file is not a PDF (the extracted-text pane starts hidden for
-        // those types).
-        previewPane_->setVisible(true);
-        updateIndexStats();
-        statusBar()->showMessage(
-            QString("OCR complete: %1 characters recognized.")
-                .arg(ocrText.size()), 5000);
-
-        // Refresh the OCR status indicator — if OCR just succeeded, the
-        // Windows.Media.Ocr language packs are definitely installed. This
-        // fixes the case where the indicator showed "Setup Required" because
-        // the user installed language packs after launching DocuSearch.
-        updateOcrStatusIndicator();
+        updateIndexStats(); updateOcrStatusIndicator();
     });
     watcher->setFuture(future);
 }
@@ -4522,7 +4365,7 @@ void MainWindow::onAbout() {
                     "<hr>"
                     "<p style='font-size:14px; color:#666;'>&#10084; Made with love by <b>MinZ</b></p>"
                     "</div>")
-            .arg(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Preview R5b (1.7.26 base)") : QString(Constants::kAppVersion)));
+            .arg(qEnvironmentVariableIsSet("DOCUSEARCH_TEST_PROFILE") ? QStringLiteral("Preview R5c (1.7.26 base)") : QString(Constants::kAppVersion)));
     } catch (...) {
         // Best-effort - never crash on about.
     }

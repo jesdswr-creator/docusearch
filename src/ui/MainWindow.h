@@ -15,6 +15,7 @@
 #include <atomic>
 
 #include "../core/Types.h"
+#include "../ocr/OcrResult.h"
 #include "../search/HybridSearchEngine.h"
 #include "../core/ScanPipelineController.h"
 #include "../core/DuplicateScanController.h"
@@ -114,7 +115,7 @@ private slots:
     void onOpenLocation();
     void autoScanIndexedFolders();
     void maybeRunAutomaticBackup();
-    void onOcrTaskCompleted(qint64 fileId, const QString& text, bool ok);
+    void onOcrTaskCompleted(qint64 fileId, const DocuSearch::OcrResult& result);
     void runStartupIntegrityPass();
     bool ocrWorkOutstanding() const;
 

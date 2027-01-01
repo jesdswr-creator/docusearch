@@ -27,6 +27,8 @@
 
 #include <QString>
 #include <QImage>
+#include "OcrResult.h"
+#include <atomic>
 
 namespace DocuSearch {
 
@@ -54,11 +56,11 @@ public:
     // shutdown pattern used by other singletons.
     void shutdown() {}
 
-    // OCR an image. Returns extracted text (empty on failure).
-    QString ocrImage(const QImage& img);
+    // OCR an image, preserving successful no-text, error and cancellation.
+    OcrResult ocrImage(const QImage& img, const std::atomic<bool>* cancel = nullptr);
 
     // OCR a file directly (PNG, JPG, BMP, TIFF, WebP, GIF, HEIF).
-    QString ocrFile(const QString& path);
+    OcrResult ocrFile(const QString& path, const std::atomic<bool>* cancel = nullptr);
 
     bool isInitialized() const { return initialized_; }
 
@@ -73,11 +75,11 @@ public:
     static QStringList availableLanguages();
 
 private:
-    bool initialized_ = false;
-    bool available_ = false;
+    std::atomic<bool> initialized_{false};
+    std::atomic<bool> available_{false};
     // Tracks whether the last OCR call surfaced a "no language packs
     // installed" message — drives the status bar indicator.
-    bool noLanguagePacks_ = false;
+    std::atomic<bool> noLanguagePacks_{false};
 };
 
 } // namespace DocuSearch

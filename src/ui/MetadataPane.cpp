@@ -204,7 +204,9 @@ void MetadataPane::setRecord(const FileRecord& r) {
 
     // Index status: combine indexing + OCR status into a short label.
     QString idxText;
-    if (r.ocrStatus == Constants::OcrStatus::kDone ||
+    if (r.ocrStatus == Constants::OcrStatus::kNoText) {
+        idxText = "OCR: no text";
+    } else if (r.ocrStatus == Constants::OcrStatus::kDone ||
         r.indexingStatus == Constants::IndexingStatus::kOcrDone) {
         idxText = "Text + OCR";
     } else if (r.indexingStatus == Constants::IndexingStatus::kContentDone) {
@@ -217,6 +219,7 @@ void MetadataPane::setRecord(const FileRecord& r) {
         idxText = humanizeStatus(r.indexingStatus);
     }
     setMetaValue(indexLbl_, idxText);
+    if(r.ocrStatus==Constants::OcrStatus::kNoText) indexLbl_->setToolTip("OCR finished without recognizing text in the processed pages/image. Filename search remains available; existing native text is retained.");
 
     // File-format capability, not an assertion about actual file contents.
     if (ext == "pdf" || ext == "docx" || ext == "pptx" || ext == "xlsx" || ext == "xlsm" || ext == "doc" || ext == "xls" || ext == "ppt") {
@@ -269,6 +272,7 @@ QString MetadataPane::humanizeStatus(const QString& s) const {
     if (s == Constants::IndexingStatus::kFailed)       return "Failed";
     if (s == Constants::OcrStatus::kNotNeeded)         return "Not needed";
     if (s == Constants::OcrStatus::kDone)              return "Done";
+    if (s == Constants::OcrStatus::kNoText)            return "No text recognized";
     if (s == Constants::OcrStatus::kPending)           return "Pending";
     if (s == Constants::OcrStatus::kFailed)            return "Failed";
     if (s == Constants::OcrStatus::kSkipped)           return "Skipped";

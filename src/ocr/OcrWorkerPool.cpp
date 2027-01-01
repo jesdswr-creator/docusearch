@@ -158,6 +158,7 @@ private:
 
 OcrWorkerPool::OcrWorkerPool(int numThreads, QObject* parent)
     : QObject(parent), numThreads_(std::clamp(numThreads, 1, 16)) {
+    qRegisterMetaType<DocuSearch::OcrResult>();
     spawnWorkers();
 }
 
@@ -180,7 +181,8 @@ void OcrWorkerPool::spawnWorkers() {
 void OcrWorkerPool::enqueue(const OcrTask& t) {
     {
         QMutexLocker lk(&queueMutex_);
-        queue_.enqueue(t);
+        OcrTask queued = t; queued.cancellation = generationCancel_;
+        queue_.enqueue(queued);
     }
     enqueuedCount_.fetch_add(1);
     queueCond_.wakeOne();
@@ -190,7 +192,10 @@ void OcrWorkerPool::enqueue(const OcrTask& t) {
 void OcrWorkerPool::enqueueBatch(const QList<OcrTask>& ts) {
     {
         QMutexLocker lk(&queueMutex_);
-        for (const auto& t : ts) queue_.enqueue(t);
+        for (const auto& t : ts) {
+            OcrTask queued = t; queued.cancellation = generationCancel_;
+            queue_.enqueue(queued);
+        }
     }
     enqueuedCount_.fetch_add(ts.size());
     queueCond_.wakeAll();
@@ -198,8 +203,13 @@ void OcrWorkerPool::enqueueBatch(const QList<OcrTask>& ts) {
 }
 
 void OcrWorkerPool::clearQueue() {
-    QMutexLocker lk(&queueMutex_);
-    queue_.clear();
+    {
+        QMutexLocker lk(&queueMutex_);
+        generationCancel_->store(true);
+        generationCancel_ = std::make_shared<std::atomic<bool>>(false);
+        cancelledCount_.fetch_add(queue_.size());
+        queue_.clear();
+    }
     emit queueSizeChanged(0);
 }
 
@@ -213,6 +223,7 @@ void OcrWorkerPool::resume()   { paused_.store(false); queueCond_.wakeAll(); emi
 
 void OcrWorkerPool::shutdown() {
     if (stopping_.exchange(true)) return;
+    clearQueue();
     queueCond_.wakeAll();
     for (auto& t : threads_) {
         if (t->isRunning()) {
@@ -234,10 +245,7 @@ void OcrWorkerPool::workerLoop(int workerId) {
 
     // Windows.Media.Ocr engine — local, free, ships with Windows 10/11.
     WindowsOcrEngine engine;
-    if (!engine.init()) {
-        DS_ERROR("OCR", QString("Worker %1: Windows.Media.Ocr init failed; exiting").arg(workerId));
-        return;
-    }
+    engine.init(); // If missing, each queued item receives a real error instead of stranding the queue.
 
     QElapsedTimer cpuTimer;
     cpuTimer.start();
@@ -271,184 +279,90 @@ void OcrWorkerPool::workerLoop(int workerId) {
             while (queue_.isEmpty() && !stopping_.load() && !paused_.load())
                 queueCond_.wait(&queueMutex_);
             if (stopping_.load()) return;
-            if (queue_.isEmpty()) continue;
+            if (queue_.isEmpty() || paused_.load()) continue;
             task = queue_.dequeue();
         }
         emit queueSizeChanged(queueSize());
 
-        // Run OCR
-        bool ok = false;
-        QString text;
-        try {
-            if (FileUtils::hasExtension(task.path, Constants::kImageExtensions)) {
-                // v1.7.10 AUTO-ORIENTATION for images too. Rotated scans
-                // arrive just as often as .jpg/.png/.tif as inside PDFs,
-                // and the old path OCR'd the bytes as-is — a sideways
-                // photo of a document came back EMPTY ("OCR returning
-                // nothing"). OCR upright; if the quality score says
-                // "this reads like junk", retry at 90/270/180 and keep
-                // the orientation that reads best.
-                QImage img(task.path);
-                if (!img.isNull()) {
-                    img = prepareForOcr(std::move(img));
-                    QString best = engine.ocrImage(img);
-                    const TextQuality::OcrTextStats uprightQ =
-                        TextQuality::assessOcrText(best);
-                    TextQuality::OcrTextStats bestQ = uprightQ;
-                    int bestRank = ocrCandidateRank(bestQ);
-                    if (ocrLooksMisoriented(bestQ)) {
-                        for (const int deg : {90, 270, 180}) {
-                            if (stopping_.load()) break;
-                            QTransform tf;
-                            tf.rotate(deg);
-                            const QImage rotImg =
-                                img.transformed(tf, Qt::SmoothTransformation);
-                            if (rotImg.isNull()) continue;
-                            const QString candidate = engine.ocrImage(rotImg);
-                            const TextQuality::OcrTextStats cq =
-                                TextQuality::assessOcrText(candidate);
-                            const int cr = ocrCandidateRank(cq);
-                            if (cr > bestRank) {
-                                bestRank = cr;
-                                best = candidate;
-                                bestQ = cq;
-                                DS_INFO("OCR", QString("Image OCR auto-orient: "
-                                                       "%1 rotated %2 deg "
-                                                       "(upright score %3/rank %4, "
-                                                       "rotated score %5/rank %6)")
-                                                       .arg(task.path,
-                                                       QString::number(deg),
-                                                       QString::number(uprightQ.runScore),
-                                                       QString::number(ocrCandidateRank(uprightQ)),
-                                                       QString::number(cq.runScore),
-                                                       QString::number(cr)));
-                            }
-                            if (ocrLooksSolid(bestQ)) break;
-                        }
+        // OCR's result status is separate from its recognized text. A
+        // successfully processed photo containing no text is not an error.
+        OcrResult outcome = OcrResult::failure(QStringLiteral("Unsupported OCR format"));
+        const auto* cancel = task.cancellation.get();
+        const auto cancelled = [&] { return stopping_.load() || (cancel && cancel->load()); };
+        auto runOrientations = [&](const QImage& upright, const auto& rotate) {
+            OcrOrientationResults choices;
+            const auto first = engine.ocrImage(prepareForOcr(upright), cancel);
+            if (first.isCancelled() || !first.succeeded()) return first;
+            auto quality = TextQuality::assessOcrText(first.text);
+            choices.add(first, ocrCandidateRank(quality));
+            if (ocrLooksMisoriented(quality)) {
+                for (const int orientation : {1, 3, 2}) {
+                    if (cancelled()) return OcrResult::cancelled();
+                    const auto rotated = prepareForOcr(rotate(orientation));
+                    if (rotated.isNull()) {
+                        choices.add(OcrResult::failure(QStringLiteral("Cannot rotate OCR image")), -1);
+                        continue;
                     }
-                    text = best;
-                    if (!text.trimmed().isEmpty()) ok = true;
-                } else {
-                    DS_WARN("OCR", QString("Cannot read image %1")
-                                       .arg(task.path));
+                    const auto candidate = engine.ocrImage(rotated, cancel);
+                    const auto candidateQ = TextQuality::assessOcrText(candidate.text);
+                    choices.add(candidate, ocrCandidateRank(candidateQ));
+                    if (candidate.isCancelled()) return OcrResult::cancelled();
+                    quality = TextQuality::assessOcrText(choices.bestText());
+                    if (ocrLooksSolid(quality)) break;
                 }
-            } else if (FileUtils::hasExtension(task.path,
-                                               {QStringLiteral("pdf")})) {
-                // v1.7.2: OCR a PDF by rendering each page with PDFium and
-                // running the helper on the raster. Until now the pool
-                // silently skipped PDF tasks (ok=false), so files flagged
-                // needs_ocr - scanned pages, or a garbled text layer
-                // discarded by PdfExtractor - never got automatic OCR and
-                // stayed unreadable in preview/search. kMaxPdfOcrPages and
-                // kPdfOcrDpi (defined for exactly this) bound the work.
+            }
+            return choices.result();
+        };
+        try {
+            if (cancelled()) outcome = OcrResult::cancelled();
+            else if (!engine.isInitialized() && !engine.init())
+                outcome = OcrResult::failure(QStringLiteral("OCR helper missing"));
+            else if (FileUtils::hasExtension(task.path, Constants::kImageExtensions)) {
+                QImage img(task.path);
+                if (img.isNull()) outcome = OcrResult::failure(QStringLiteral("Cannot read image"));
+                else {
+                    img = prepareForOcr(std::move(img));
+                    outcome = runOrientations(img, [&](int rot) {
+                        QTransform tf; tf.rotate(rot * 90);
+                        return img.transformed(tf, Qt::SmoothTransformation);
+                    });
+                }
+            } else if (FileUtils::hasExtension(task.path, {QStringLiteral("pdf")})) {
 #ifdef DOCUSEARCH_HAS_PDFIUM
                 PdfiumDocument doc;
-                if (doc.loadFromFile(task.path) && doc.pageCount() > 0) {
-                    const int pages = qMin(doc.pageCount(),
-                                           Constants::kMaxPdfOcrPages);
-                    for (int i = 0; i < pages; ++i) {
-                        if (stopping_.load()) break;
-                        const double dpi = double(Constants::kPdfOcrDpi);
-
-                        // v1.7.6 AUTO-ORIENTATION: scans are frequently
-                        // stored sideways inside the page (the scanner wrote
-                        // a rotated bitmap and no /Rotate entry, so PDFium —
-                        // correctly — renders them sideways). Windows OCR
-                        // then reads vertical text as garbage. OCR the
-                        // upright raster first; if it yields almost no
-                        // words, retry at 90°/270°/180° (PDFium's native
-                        // rotation — no pixel juggling) and keep the
-                        // orientation that reads the most words.
-                        const QImage upright = prepareForOcr(doc.renderPage(i, dpi));
-                        if (upright.isNull()) continue;
-                        QString pageText = engine.ocrImage(upright);
-                        // v1.7.10: judge by QUALITY SCORE, not raw word
-                        // count. The old < 3 words trigger never fired on
-                        // full-text sideways pages (sideways OCR still
-                        // yields 3+ junk fragments), so the rotated passes
-                        // — the entire point of auto-orientation — almost
-                        // never ran and rotated PDFs kept coming back
-                        // empty/garbled.
-                        // v1.7.16: run score alone still misses DENSE
-                        // sideways pages (measured: junk 1234 vs upright
-                        // 1399 on the reference scan). The verdict now
-                        // also demands real words; candidates are ranked
-                        // by word rate first so the orientation that
-                        // reads LANGUAGE always beats the one that reads
-                        // the most junk characters.
-                        const TextQuality::OcrTextStats uprightQ =
-                            TextQuality::assessOcrText(pageText);
-                        TextQuality::OcrTextStats bestQ = uprightQ;
-                        int bestRank = ocrCandidateRank(bestQ);
-                        int bestRot = 0;
-                        if (ocrLooksMisoriented(bestQ)) {
-                            for (const int rot : {1, 3, 2}) {
-                                const QImage rotImg = doc.renderPage(i, dpi, rot);
-                                if (rotImg.isNull()) continue;
-                                const QString candidate = engine.ocrImage(rotImg);
-                                const TextQuality::OcrTextStats cq =
-                                    TextQuality::assessOcrText(candidate);
-                                const int cr = ocrCandidateRank(cq);
-                                if (cr > bestRank) {
-                                    bestRank = cr;
-                                    bestRot = rot;
-                                    pageText = candidate;
-                                    bestQ = cq;
-                                }
-                                if (ocrLooksSolid(bestQ)) break;
-                            }
-                            if (bestRot != 0) {
-                                DS_INFO("OCR", QString("PDF OCR auto-orient: %1 page %2/%3 "
-                                                       "rotated %4 deg (upright score %5/rank %6, "
-                                                       "rotated score %7/rank %8)")
-                                                       .arg(task.path,
-                                                       QString::number(i + 1),
-                                                       QString::number(pages),
-                                                       QString::number(bestRot * 90),
-                                                       QString::number(uprightQ.runScore),
-                                                       QString::number(ocrCandidateRank(uprightQ)),
-                                                       QString::number(bestQ.runScore),
-                                                       QString::number(bestRank)));
-                            }
-                        }
-                        if (!pageText.isEmpty()) {
-                            text += pageText;
-                            text += QLatin1Char('\n');
-                        }
-                    }
-                    ok = !text.trimmed().isEmpty();
-                    if (ok) {
-                        DS_INFO("OCR", QString("PDF OCR %1: %2 pages -> %3 "
-                                               "chars").arg(task.path,
-                                               QString::number(pages),
-                                               QString::number(text.size())));
-                    }
+                if (!doc.loadFromFile(task.path) || doc.pageCount() == 0) {
+                    outcome = OcrResult::failure(QStringLiteral("Cannot open PDF"));
                 } else {
-                    DS_WARN("OCR", QString("PDF OCR: cannot open %1 (%2)")
-                                       .arg(task.path, doc.lastError()));
+                    OcrPageResults results;
+                    const int pages = qMin(doc.pageCount(), Constants::kMaxPdfOcrPages);
+                    for (int i = 0; i < pages; ++i) {
+                        if (cancelled()) { results.add(OcrResult::cancelled()); break; }
+                        const double dpi = double(Constants::kPdfOcrDpi);
+                        const auto upright = doc.renderPage(i, dpi);
+                        if (upright.isNull()) {
+                            results.add(OcrResult::failure(QStringLiteral("Cannot render PDF page")));
+                            continue;
+                        }
+                        results.add(runOrientations(upright, [&](int rot) { return doc.renderPage(i, dpi, rot); }));
+                    }
+                    outcome = results.result();
                 }
 #else
-                DS_DEBUG("OCR", "PDF task skipped - PDF engine not linked");
+                outcome = OcrResult::failure(QStringLiteral("PDF OCR engine unavailable"));
 #endif
-            } else {
-                ok = false;
             }
-        } catch (const std::exception& e) {
-            DS_ERROR("OCR", QString("Exception on %1: %2").arg(task.path, e.what()));
-            ok = false;
         } catch (...) {
-            // SEH-translated or unknown — log + continue.
-            DS_ERROR("OCR", QString("Unknown exception on %1").arg(task.path));
-            ok = false;
+            outcome = OcrResult::failure(QStringLiteral("Exception during OCR"));
         }
-
-        if (ok) {
-            completedCount_.fetch_add(1);
-        } else {
-            failedCount_.fetch_add(1);
-        }
-        emit taskCompleted(task.fileId, text, ok);
-        emit progress(completedCount_.load(), enqueuedCount_.load());
+        if (cancelled()) outcome = OcrResult::cancelled();
+        // Queued delivery may occur AFTER clearQueue()/reset, so the shared
+        // cancellation token also lets the receiver reject a stale result.
+        outcome.cancellation = task.cancellation;
+        if (outcome.isCancelled()) cancelledCount_.fetch_add(1);
+        else if (outcome.succeeded()) completedCount_.fetch_add(1);
+        else failedCount_.fetch_add(1);
+        emit taskCompleted(task.fileId, outcome);
+        emit progress(completedCount_.load()+failedCount_.load()+cancelledCount_.load(), enqueuedCount_.load());
     }
 }
 

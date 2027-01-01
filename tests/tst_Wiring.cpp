@@ -41,6 +41,8 @@
 #include "../src/database/FileRepository.h"
 
 #include <QtTest/QtTest>
+#include "../src/search/SearchEngine.h"
+#include <algorithm>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QDateTime>
@@ -523,13 +525,53 @@ private slots:
             ExtractionResult r; return r;
         });
         ex.setDbResetting(true);
-        ex.noteOcrResult(f1, "should not be written", true);
+        ex.noteOcrResult(f1, OcrResult::recognized("should not be written"));
         QCOMPARE(documentTextRows(f1), 0);
     }
 
     // --------------------------------------------------------
     // 7. OCR session accounting ends the session + re-arms
     // --------------------------------------------------------
+    void ocrNoTextIsCompletedFilenameSearchableNotEmbeddedOrRetried() {
+        const auto blank=seedFile("blank-photo.png","png",IS::kMetadataOnly,OS::kPending);
+        const auto genuine=seedFile("text-image.png","png",IS::kMetadataOnly,OS::kPending);
+        const auto err=seedFile("corrupt-image.png","png",IS::kMetadataOnly,OS::kPending);
+        const auto cancelled=seedFile("cancel-image.png","png",IS::kMetadataOnly,OS::kPending);
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setFileRepository(repo_.get());
+        QVERIFY(ex.noteOcrResult(blank,OcrResult::recognized("  \n"),false));
+        QVERIFY(ex.noteOcrResult(genuine,OcrResult::recognized("recognized phrase 527"),false));
+        QVERIFY(ex.noteOcrResult(err,OcrResult::failure("Cannot read image"),false));
+        QVERIFY(!ex.noteOcrResult(cancelled,OcrResult::cancelled(),false));
+        FileRecord r;QVERIFY(repo_->getById(blank,r));QCOMPARE(r.indexingStatus,QString("content_done"));QCOMPARE(r.ocrStatus,QString("no_text"));
+        QVERIFY(documentTextEquals(blank,QString()));QCOMPARE(documentTextRows(err),0);QCOMPARE(documentTextRows(cancelled),0);
+        QVERIFY(repo_->getById(err,r));QCOMPARE(r.ocrStatus,QString("failed"));
+        QVERIFY(repo_->getById(cancelled,r));QCOMPARE(r.ocrStatus,QString("pending"));
+        SearchEngine search(*db_,*repo_); const auto hits=search.search("blank-photo",50);
+        QVERIFY(std::any_of(hits.begin(),hits.end(),[&](const SearchHit& hit){return hit.fileId==blank;}));
+        const auto pending=ExtractionController::gatherTodoItems(db_->raw());
+        QVERIFY(std::none_of(pending.ocr.begin(),pending.ocr.end(),[&](const auto& x){return x.fileId==blank||x.fileId==err;}));
+        const auto counts=repo_->countOcrOutcomes();QVERIFY(counts.valid);QCOMPARE(counts.noText,qint64(1));QCOMPARE(counts.text,qint64(1));QCOMPARE(counts.errors,qint64(1));
+        qint64 extracted=-1, embedded=-1;QVERIFY(repo_->countExtractedAndEmbedded(extracted,embedded));QCOMPARE(extracted,qint64(1));QCOMPARE(embedded,qint64(0));
+    }
+    void ocrNoTextPreservesNativeAndQueuedCancellationCannotOverwrite() {
+        const auto id=seedFile("native-mixed.pdf","pdf",kNeedsOcr,OS::kPending);
+        QVERIFY(repo_->updateContent(id,"Existing native text","native",kNeedsOcr,"pending"));
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setFileRepository(repo_.get());
+        QVERIFY(ex.noteOcrResult(id,OcrResult::recognized({}),false));QVERIFY(documentTextEquals(id,"Existing native text"));
+        FileRecord r;QVERIFY(repo_->getById(id,r));QCOMPARE(r.ocrStatus,QString("no_text"));
+        auto stale=OcrResult::recognized("stale OCR text");stale.cancellation=std::make_shared<std::atomic<bool>>(true);
+        QVERIFY(!ex.noteOcrResult(id,stale,false));QVERIFY(documentTextEquals(id,"Existing native text"));
+        QVERIFY(ex.noteOcrResult(id,OcrResult::failure("OCR helper timed out"),false));QVERIFY(documentTextEquals(id,"Existing native text"));
+        QVERIFY(repo_->getById(id,r));QCOMPARE(r.ocrStatus,QString("failed"));
+    }
+    void ocrTransactionFailureNeverAdvertisesNoTextSuccess() {
+        const auto id=seedFile("transaction-test.png","png",IS::kMetadataOnly,OS::kPending);
+        QVERIFY(db_->exec("CREATE TRIGGER refuse_ocr BEFORE INSERT ON IndexingLog BEGIN SELECT RAISE(ABORT,'test write failure'); END;"));
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setFileRepository(repo_.get());
+        QVERIFY(!ex.noteOcrResult(id,OcrResult::recognized({}),false));
+        QCOMPARE(documentTextRows(id),0);FileRecord r;QVERIFY(repo_->getById(id,r));QCOMPARE(r.ocrStatus,QString("pending"));
+    }
+
     void flaggedPdfRequeuesOnceAndPreservesPartialText() {
         const auto scan=seedFile("blank-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
         const auto mixed=seedFile("mixed-scan.pdf","pdf",IS::kMetadataOnly,OS::kNotNeeded);
@@ -567,9 +609,9 @@ private slots:
         QVERIFY(queued.contains(scan));
         QVERIFY(queued.contains(mixed));
         QVERIFY(ex.ocrWorkOutstanding());
-        ex.noteOcrResult(scan,"scanned body",true);
+        ex.noteOcrResult(scan, OcrResult::recognized("scanned body"));
         QVERIFY(ex.isRunning());
-        ex.noteOcrResult(mixed,"scanned appendix",true);
+        ex.noteOcrResult(mixed, OcrResult::recognized("scanned appendix"));
         QVERIFY(!ex.isRunning());
         QVERIFY(documentTextEquals(scan,"scanned body"));
         QVERIFY(documentTextEquals(mixed,"native title\n\nscanned appendix"));
@@ -619,6 +661,18 @@ private slots:
         QCOMPARE(em.countMissingEmbeddings(),qint64(0));
     }
 
+    void ocrOnlySessionCanCancelAfterNativeTimerStops() {
+        const auto id=seedFile("cancel-ocr-only.png","png",kNeedsOcr,OS::kPending);
+        ExtractionController ex;ex.setDatabase(db_.get());ex.setWorkerFn([](const QString&,const QString&){return ExtractionResult{};});
+        ex.setTickIntervalMs(20);bool cleared=false;
+        ex.setOcrHooks({},[&]{cleared=true;},[](){return 0;});
+        ex.startSession({},{});ex.noteOcrQueued(1);
+        QTest::qWait(100);QVERIFY(ex.isRunning());QVERIFY(ex.ocrWorkOutstanding());
+        ex.cancelSession();QVERIFY(cleared);QVERIFY(!ex.isRunning());QVERIFY(!ex.ocrWorkOutstanding());
+        auto old=OcrResult::recognized("Late OCR text");old.cancellation=std::make_shared<std::atomic<bool>>(true);
+        QVERIFY(!ex.noteOcrResult(id,old));QCOMPARE(documentTextRows(id),0);
+    }
+
     void ocrAccountingEndsSession() {
         const qint64 f1 = seedFile("e1.png", "png", kNeedsOcr, OS::kPending);
         const qint64 f2 = seedFile("e2.png", "png", kNeedsOcr, OS::kPending);
@@ -638,9 +692,9 @@ private slots:
         ex.noteOcrQueued(2);
         QVERIFY(ex.ocrWorkOutstanding());
 
-        ex.noteOcrResult(f1, "ocr text one", true);
+        ex.noteOcrResult(f1, OcrResult::recognized("ocr text one"));
         QVERIFY(ex.isRunning());      // still one result outstanding
-        ex.noteOcrResult(f2, "ocr text two", true);
+        ex.noteOcrResult(f2, OcrResult::recognized("ocr text two"));
         QVERIFY(!ex.ocrWorkOutstanding());
         QVERIFY(!ex.isRunning());     // session ended with the last result
 

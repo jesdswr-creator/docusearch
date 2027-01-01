@@ -27,6 +27,8 @@
 #include <QFile>
 #include <QProcess>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QTemporaryFile>
 #include <QStringList>
 #include <atomic>
 
@@ -37,11 +39,8 @@ WindowsOcrEngine::~WindowsOcrEngine() = default;
 
 WindowsOcrEngine& WindowsOcrEngine::instance() {
     static WindowsOcrEngine inst;
-    static bool initialized = false;
-    if (!initialized) {
-        inst.init();
-        initialized = true;
-    }
+    static const bool initialCheck = (inst.init(), true);
+    Q_UNUSED(initialCheck);
     return inst;
 }
 
@@ -66,34 +65,23 @@ bool WindowsOcrEngine::init() {
     return true;
 }
 
-QString WindowsOcrEngine::ocrImage(const QImage& img) {
-    if (!initialized_) return {};
-    if (img.isNull()) return {};
-
-    // Use native separators so the path we hand to the WinRT helper is
-    // accepted by StorageFile::GetFileFromPathAsync — WinRT rejects
-    // forward slashes with the misleading "path contains invalid
-    // characters" error.
-    //
-    // v1.7.10: the name used to be timestamp-only. Two OCR workers
-    // calling within the same millisecond generated the SAME temp file
-    // — one worker's helper read a half-written/clobbered PNG and
-    // returned empty text. A process-wide counter makes collisions
-    // impossible.
-    static std::atomic<quint64> seq{0};
-    const QString tempPath = QDir::toNativeSeparators(
-        QDir::tempPath() + "/docusearch_ocr_" +
-        QString::number(QDateTime::currentMSecsSinceEpoch()) + "_" +
-        QString::number(seq.fetch_add(1) + 1) + ".png");
-    if (!img.save(tempPath, "PNG")) return {};
-    const QString text = ocrFile(tempPath);
-    QFile::remove(tempPath);
-    return text;
+OcrResult WindowsOcrEngine::ocrImage(const QImage& img, const std::atomic<bool>* cancel) {
+    if (cancel && cancel->load()) return OcrResult::cancelled();
+    if (!initialized_) return OcrResult::failure(QStringLiteral("OCR helper not initialized"));
+    if (img.isNull()) return OcrResult::failure(QStringLiteral("Cannot decode image"));
+    // Unique OS-created file, automatically removed on every exit path.
+    QTemporaryFile file(QDir::tempPath() + QStringLiteral("/docusearch_ocr_XXXXXX.png"));
+    if (!file.open()) return OcrResult::failure(QStringLiteral("Cannot create temporary OCR image"));
+    const QString path = file.fileName();
+    if (!img.save(&file, "PNG")) return OcrResult::failure(QStringLiteral("Cannot encode OCR image"));
+    file.close();
+    return ocrFile(path, cancel);
 }
 
-QString WindowsOcrEngine::ocrFile(const QString& path) {
-    if (!initialized_) return {};
-    if (!QFileInfo::exists(path)) return {};
+OcrResult WindowsOcrEngine::ocrFile(const QString& path, const std::atomic<bool>* cancel) {
+    if (cancel && cancel->load()) return OcrResult::cancelled();
+    if (!initialized_) return OcrResult::failure(QStringLiteral("OCR helper not initialized"));
+    if (!QFileInfo::exists(path)) return OcrResult::failure(QStringLiteral("File missing or inaccessible"));
 
     // Normalize to native Windows separators. The OCR helper exe calls
     // WinRT's StorageFile::GetFileFromPathAsync which throws
@@ -115,16 +103,16 @@ QString WindowsOcrEngine::ocrFile(const QString& path) {
     proc.start();
     if (!proc.waitForStarted(5000)) {
         DS_WARN("OCR", "Failed to start OCR helper");
-        return {};
+        return OcrResult::failure(QStringLiteral("OCR helper could not start"));
     }
-    if (!proc.waitForFinished(120000)) {  // 2 min timeout
-        DS_WARN("OCR", "OCR helper timed out — killing");
-        proc.kill();
-        proc.waitForFinished(3000);
-        return {};
+    const auto waited=waitForOcrHelper(proc,120000,cancel);
+    if(waited!=OcrWaitResult::Finished) {
+        if(waited==OcrWaitResult::TimedOut) DS_WARN("OCR","OCR helper timed out");
+        return classifyOcrHelperResult(QProcess::CrashExit,1,{},waited==OcrWaitResult::TimedOut,waited==OcrWaitResult::Cancelled);
     }
 
     // Capture stderr so we can surface setup errors in the log.
+    bool missingLanguagePacks = false;
     const QByteArray stderrBytes = proc.readAllStandardError();
     if (!stderrBytes.isEmpty()) {
         const QString err = QString::fromUtf8(stderrBytes).trimmed();
@@ -139,24 +127,21 @@ QString WindowsOcrEngine::ocrFile(const QString& path) {
 
         // Surface the "no OCR language packs" condition to the status bar.
         if (err.contains("No OCR language", Qt::CaseInsensitive)) {
+            missingLanguagePacks = true;
             noLanguagePacks_ = true;
             available_ = false;
         }
     }
 
-    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-        DS_WARN("OCR", "OCR helper failed (exit code " + QString::number(proc.exitCode()) + ")");
-        return {};
+    auto result = classifyOcrHelperResult(proc.exitStatus(), proc.exitCode(), proc.readAllStandardOutput());
+    if (!result.succeeded()) {
+        if (missingLanguagePacks) result.diagnostic = QStringLiteral("No OCR language packs installed");
+        DS_WARN("OCR", result.diagnostic);
+    } else {
+        available_ = true;
+        noLanguagePacks_ = false;
     }
-    const auto text = parseSingleOcrReply(proc.readAllStandardOutput());
-    if (!text) {
-        DS_WARN("OCR", "Invalid OCR helper response");
-        return {};
-    }
-    available_ = true;
-    noLanguagePacks_ = false;
-    const QString trimmed = text->trimmed();
-    return trimmed;
+    return result;
 }
 
 QStringList WindowsOcrEngine::availableLanguages() {

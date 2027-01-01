@@ -27,6 +27,12 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QTemporaryDir>
+#include <QImage>
+#include <QPainter>
+#include <QFont>
+#include <QThread>
 #include <QString>
 #include "../src/ocr/OcrHelperProtocol.h"
 
@@ -52,6 +58,53 @@ private:
     }
 
 private slots:
+    void testOutcomeClassificationAndCombination() {
+        using namespace DocuSearch;
+        const QByteArray noText="===FILE===C:/blank.png\n===STATUS===OK\n===BYTES===0\n\n===END===\n";
+        QCOMPARE(classifyOcrHelperResult(QProcess::NormalExit,0,noText).outcome,OcrOutcome::NoText);
+        QCOMPARE(classifyOcrHelperResult(QProcess::NormalExit,1,noText).outcome,OcrOutcome::Error);
+        QCOMPARE(classifyOcrHelperResult(QProcess::CrashExit,0,noText).outcome,OcrOutcome::Error);
+        QCOMPARE(classifyOcrHelperResult(QProcess::NormalExit,0,noText.chopped(1)).outcome,OcrOutcome::Error);
+        QCOMPARE(classifyOcrHelperResult(QProcess::NormalExit,0,noText,true).diagnostic,QString("OCR helper timed out"));
+        QCOMPARE(classifyOcrHelperResult(QProcess::NormalExit,0,noText,false,true).outcome,OcrOutcome::Cancelled);
+        OcrOrientationResults rotation;rotation.add(OcrResult::recognized({}),0);rotation.add(OcrResult::failure("rotation failed"),-1);
+        QCOMPARE(rotation.result().outcome,OcrOutcome::Error);
+        rotation.add(OcrResult::recognized("Recognized text"),40);
+        QCOMPARE(rotation.result().outcome,OcrOutcome::Text);QCOMPARE(rotation.result().text,QString("Recognized text"));
+        rotation.add(OcrResult::cancelled(),-1);QCOMPARE(rotation.result().outcome,OcrOutcome::Cancelled);
+        OcrOrientationResults blank;blank.add(OcrResult::recognized({}),0);blank.add(OcrResult::recognized({}),0);QCOMPARE(blank.result().outcome,OcrOutcome::NoText);
+        OcrPageResults pages; pages.add(OcrResult::recognized({}));pages.add(OcrResult::recognized({}));QCOMPARE(pages.result().outcome,OcrOutcome::NoText);
+        pages.add(OcrResult::recognized("Text page"));QCOMPARE(pages.result().outcome,OcrOutcome::Text);
+        pages.add(OcrResult::failure("render failed"));QCOMPARE(pages.result().outcome,OcrOutcome::Error);
+        pages.add(OcrResult::cancelled());QCOMPARE(pages.result().outcome,OcrOutcome::Cancelled);
+    }
+    void testActualTimeoutAndCancellationStopChild() {
+        using namespace DocuSearch;
+        for (bool cancel : {false,true}) {
+            QProcess proc;proc.setProgram(QCoreApplication::applicationFilePath());proc.setArguments({QStringLiteral("--ocr-test-delay")});
+            proc.start();QVERIFY(proc.waitForStarted(5000));std::atomic<bool> flag{cancel};
+            const auto outcome=waitForOcrHelper(proc,100,&flag);
+            QCOMPARE(outcome,cancel?OcrWaitResult::Cancelled:OcrWaitResult::TimedOut);
+            QCOMPARE(proc.state(),QProcess::NotRunning);
+        }
+    }
+    void testRealBlankAndKnownTextImages() {
+        using namespace DocuSearch;
+        const QString helper=helperExePath();if(helper.isEmpty())QSKIP("Helper exe not built");
+        QTemporaryDir dir;QVERIFY(dir.isValid());
+        QImage blank(1200,400,QImage::Format_RGB32);blank.fill(Qt::white);
+        const QString blankPath=dir.filePath(QStringLiteral("blank.png"));QVERIFY(blank.save(blankPath));
+        QImage text=blank.copy();QPainter painter(&text);QFont font("Arial");font.setPixelSize(80);font.setBold(true);painter.setFont(font);painter.setPen(Qt::black);painter.drawText(QRect(40,40,1100,300),Qt::AlignCenter,QStringLiteral("CLEAR TEST 527"));painter.end();
+        const QString textPath=dir.filePath(QStringLiteral("document.png"));QVERIFY(text.save(textPath));
+        for(const QString& path:{blankPath,textPath}) {
+            QProcess proc;proc.setProgram(helper);proc.setArguments({path});proc.start();QVERIFY(proc.waitForStarted(5000));QVERIFY(proc.waitForFinished(30000));
+            const auto stderrBytes=proc.readAllStandardError();
+            if(stderrBytes.contains("No OCR language packs"))QSKIP("Windows OCR language packs unavailable");
+            const auto result=classifyOcrHelperResult(proc.exitStatus(),proc.exitCode(),proc.readAllStandardOutput());
+            if(path==blankPath){QCOMPARE(result.outcome,OcrOutcome::NoText);QVERIFY(result.text.isEmpty());}
+            else {QCOMPARE(result.outcome,OcrOutcome::Text);QVERIFY2(result.text.contains("527"),qPrintable(result.text));}
+        }
+    }
     void testStructuredOutputPreservesBracketAndMarkerText() {
         const QByteArray text = "[NOT AN ERROR]\n===END===\nUnicode: " + QString::fromUtf8("മലയാളം").toUtf8();
         const QByteArray prefix = "===FILE===C:/file.png\n===STATUS===OK\n===BYTES===";
@@ -180,5 +233,8 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(TestOcrHelper)
+int main(int argc,char** argv) {
+    if(argc==2 && QByteArray(argv[1])=="--ocr-test-delay") {QThread::msleep(5000);return 0;}
+    QGuiApplication app(argc,argv);TestOcrHelper test;return QTest::qExec(&test,argc,argv);
+}
 #include "tst_OcrHelper.moc"

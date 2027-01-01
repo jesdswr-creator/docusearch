@@ -220,6 +220,7 @@ void refreshScannedFile(sqlite3* workerDb,const QFileInfo& fi,const QString& ext
             "DELETE FROM EmbeddingChunks WHERE file_id=?1;",
             "DELETE FROM BgeEmbeddings WHERE file_id=?1;",
             "DELETE FROM DocumentText WHERE file_id=?1;",
+            "DELETE FROM IndexingLog WHERE file_id=?1 AND event IN ('ocr_text','ocr_no_text','ocr_error');",
         };
         for (const char* sql : derivedDeletes) {
             sqlite3_stmt* del = nullptr;
@@ -583,7 +584,8 @@ void ScanPipelineController::startIntegrityPass(const ScanParams& params,
                     "AND extension IN ('pdf','doc','docx','xls','xlsx',"
                     "'xlsm','ppt','pptx','jpg','jpeg','png','tif','tiff',"
                     "'bmp','gif','webp') "
-                    "AND id NOT IN (SELECT file_id FROM DocumentText) "
+                    "AND NOT EXISTS (SELECT 1 FROM DocumentText d WHERE d.file_id=Files.id AND length(trim(d.extracted_text))>0) "
+                    "ORDER BY COALESCE((SELECT MAX(l.created_at) FROM IndexingLog l WHERE l.file_id=Files.id AND l.event='ocr_error'),0), id "
                     "LIMIT 500;",
                     -1, &fq, nullptr) == SQLITE_OK) {
                 while (sqlite3_step(fq) == SQLITE_ROW)

@@ -101,6 +101,11 @@ void MetadataLayoutTest::widths() {
         QVERIFY(value->mapTo(ms->widget(), QPoint(value->width(), 0)).x() <= ms->widget()->width() + 1);
     }
     QCOMPARE(actual,expected);
+    r.ocrStatus="no_text";metadata->setRecord(r);
+    bool foundNoText=false;
+    for(auto* value:values) if(value->toPlainText()=="OCR: no text") {foundNoText=true;QVERIFY(value->toolTip().contains("Filename search"));}
+    QVERIFY(foundNoText);r.ocrStatus="not_needed";metadata->setRecord(r);QTest::qWait(20);
+
     QVERIFY(path && hash);
     r.size=64ll*1024*1024+1;
     metadata->setRecord(r);

@@ -343,6 +343,20 @@ qint64 FileRepository::countByStatus(const QString& status) const {
 //   embedded  = files with at least one AI vector, counting a file once
 //               whether it has a whole-document embedding, chunk
 //               embeddings, or both.
+OcrOutcomeCounts FileRepository::countOcrOutcomes() const {
+    OcrOutcomeCounts out; sqlite3* raw=db_.raw(); if(!raw) return out;
+    sqlite3_stmt* s=nullptr;
+    const char* sql="SELECT "
+        "sum(CASE WHEN f.ocr_status='done' THEN 1 ELSE 0 END),"
+        "sum(CASE WHEN f.ocr_status='no_text' THEN 1 ELSE 0 END),"
+        "sum(CASE WHEN f.ocr_status='failed' AND EXISTS(SELECT 1 FROM IndexingLog l WHERE l.file_id=f.id AND l.event='ocr_error') THEN 1 ELSE 0 END),"
+        "sum(CASE WHEN f.indexing_status='failed' AND NOT EXISTS(SELECT 1 FROM IndexingLog l WHERE l.file_id=f.id AND l.event='ocr_error') THEN 1 ELSE 0 END) FROM Files f;";
+    if(sqlite3_prepare_v2(raw,sql,-1,&s,nullptr)==SQLITE_OK && sqlite3_step(s)==SQLITE_ROW){
+        out.valid=true;out.text=sqlite3_column_int64(s,0);out.noText=sqlite3_column_int64(s,1);out.errors=sqlite3_column_int64(s,2);out.unclassifiedFailed=sqlite3_column_int64(s,3);
+    }
+    sqlite3_finalize(s);return out;
+}
+
 bool FileRepository::countExtractedAndEmbedded(qint64& extracted,
                                                qint64& embedded) const {
     // v1.7.15: two INDEPENDENT queries with a -1 "unknown" sentinel.
