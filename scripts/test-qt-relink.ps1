@@ -84,7 +84,8 @@ bool QSvgRenderer::load(const QByteArray &contents)
         throw 'Qt SVG module CMake configure failed'
     }
     $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
-    if ($cache -notmatch '(?m)^CMAKE_BUILD_TYPE:STRING=Release?$') { throw 'Qt SVG module is not configured as Release' }
+    if ($cache -notmatch '(?m)^CMAKE_BUILD_TYPE:STRING=Release
+?$') { throw 'Qt SVG module is not configured as Release' }
     Write-Host 'Compiling modified Qt SVG module.'
     & cmake --build $build --config Release --parallel 2
     if ($LASTEXITCODE) { throw 'Modified Qt SVG compilation failed' }
@@ -123,7 +124,7 @@ bool QSvgRenderer::load(const QByteArray &contents)
         Start-Sleep -Seconds 1
         $p.Refresh()
         if ($p.HasExited) { throw 'Application exited before modified Qt test' }
-        if ($p.MainWindowHandle -ne 0 -and $p.Responding -and (Test-Path $env:DOCUSEARCH_QT_RELINK_MARKER)) {
+        if ($p.MainWindowTitle -match 'Docu-Search Preview 1\.8\.1 RC' -and $p.MainWindowHandle -ne 0 -and $p.Responding -and (Test-Path $env:DOCUSEARCH_QT_RELINK_MARKER)) {
             $ready=$true
             break
         }
@@ -135,8 +136,11 @@ bool QSvgRenderer::load(const QByteArray &contents)
     if ($loaded.Count -ne 1 -or $loaded[0].FileName -ne (Join-Path $copy 'Qt6Svg.dll')) { throw 'Wrong Qt SVG module loaded' }
     if ((Get-FileHash -LiteralPath $loaded[0].FileName).Hash -ne $newHash) { throw 'Loaded Qt SVG does not match compiled modified DLL' }
     Write-Host "Verified same application binary loading user-modified shared Qt SVG: original=$oldHash modified=$newHash"
-    Write-Host 'Responsive window and actual modification execution marker verified; no vendor certificate or Store entitlement.'
-    if (!$p.CloseMainWindow() -or !$p.WaitForExit(30000) -or $p.ExitCode -ne 0) { throw 'Modified Qt app did not close normally' }
+    Write-Host "Responsive actual main window '$($p.MainWindowTitle)' and modification execution marker verified; no vendor certificate or Store entitlement."
+    if (!$p.CloseMainWindow()) { throw 'Modified Qt main window could not close' }
+    if (!$p.WaitForExit(30000)) { throw 'Modified Qt app did not close normally within 30 seconds' }
+    if ($p.ExitCode -ne 0) { throw "Modified Qt app unexpected exit code $($p.ExitCode)" }
+    Write-Host 'Modified Qt app closed normally with exit code 0.'
     if ((Get-FileHash (Join-Path $AppBin 'Qt6Svg.dll')).Hash -ne $oldHash) { throw 'Original Qt library changed' }
 } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force } # only disposable process created above
