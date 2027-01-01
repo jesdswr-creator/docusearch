@@ -4,6 +4,7 @@
 
 #include "MainWindow.h"
 #include "WelcomeDialog.h"
+#include "AiSearchSummary.h"
 #include "Theme.h"
 #include "IconUtils.h"
 #include "ModernTooltip.h"
@@ -1920,8 +1921,8 @@ void MainWindow::onSearch(const QString& query) {
                     .arg(t.elapsed()));
             resultsPane_->setAiSummary(QString(
                 "<b>Keyword results shown.</b> AI ranking is running in "
-                "the background — documents above the similarity bar are "
-                "merged in as they arrive. Your keyword order never "
+                "the background — eligible AI matches are added after "
+                "the keyword results when the search completes. Keyword order never "
                 "changes."));
 
             // Convert SearchHit → ExistingSearchResult for the engine.
@@ -2032,6 +2033,7 @@ void MainWindow::applySemanticResults(const QString& query,
     const QStringList keywords = SearchEngine::splitSearchWords(query);
     std::vector<HybridResult> kept;
     kept.reserve(hybridResults.size());
+    int lexicalRejected = 0;
     for (auto& hr : hybridResults) {
         if (!keywords.isEmpty()
             && hr.semanticScore > 0.01f && hr.keywordScore < 0.01f) {
@@ -2039,7 +2041,10 @@ void MainWindow::applySemanticResults(const QString& query,
             const int required = (keywords.size() * 7 + 9) / 10;
             const int matched = keywordMatchCount(
                 db_ ? db_->raw() : nullptr, hr.fileId, keywords);
-            if (matched < required) continue;   // too few keywords → drop
+            if (matched < required) {
+                ++lexicalRejected;
+                continue;   // too few keywords → drop
+            }
         }
         kept.push_back(std::move(hr));
     }
@@ -2126,7 +2131,10 @@ void MainWindow::applySemanticResults(const QString& query,
     // AI-only additions separately.
     int aiContribCount = 0;
     int aiOnlyCount = 0;
+    QSet<qint64> displayedIds;
+    for (const auto& hit : merged) displayedIds.insert(hit.fileId);
     for (const auto& hr : kept) {
+        if (!displayedIds.contains(hr.fileId)) continue;
         if (hr.semanticScore > 0.01f) ++aiContribCount;
         if (hr.semanticScore > 0.01f && hr.keywordScore < 0.01f) ++aiOnlyCount;
     }
@@ -2150,13 +2158,12 @@ void MainWindow::applySemanticResults(const QString& query,
             .arg(merged.size() - aiOnlyCount)
             .arg(merged.size() - aiOnlyCount == 1 ? "" : "s"));
     } else if (aiContribCount > 0) {
-        // AI confirmed keyword hits only — no new documents
-        // cleared the similarity bar this pass.
+        // AI confirmed keyword hits only. Other candidates may have
+        // exceeded the numerical bar but failed additional safeguards.
         const int confirmed = aiContribCount - aiOnlyCount;
         resultsPane_->setAiSummary(QString(
             "<b>AI confirmed %1 keyword match%2</b> — no new "
-            "documents scored above the similarity bar. Keyword "
-            "order is never changed.")
+            "AI results were added. Keyword order is never changed.")
             .arg(confirmed)
             .arg(confirmed == 1 ? "" : "es"));
     } else if (bgeService_ && bgeService_->isReady()) {
@@ -2164,14 +2171,14 @@ void MainWindow::applySemanticResults(const QString& query,
         // real numbers from the scan, instead of a vague complaint.
         const auto stats = bgeService_->getStats();
         const float bestSim = bgeService_->lastBestSimilarity();
-        const int thrPct = hybridSearch_
-            ? qRound(hybridSearch_->threshold() * 100) : 45;
+        const float similarityThreshold = hybridSearch_
+            ? hybridSearch_->threshold() : 0.45f;
         if (stats.total == 0) {
             resultsPane_->setAiSummary(QString(
                 "<b>Semantic index is empty.</b> AI ranking starts "
                 "working once documents are extracted — each indexed "
                 "document builds an embedding on its own."));
-        } else if (bestSim < 0.0f) {
+        } else if (lexicalRejected == 0 && bestSim < 0.0f) {
             // Nothing was comparable this pass. Only blame the chunk
             // backfill while work is genuinely pending.
             const qint64 pendingDocs   = embeddingController_
@@ -2199,14 +2206,8 @@ void MainWindow::applySemanticResults(const QString& query,
                     .arg(stats.total == 1 ? "" : "s"));
             }
         } else {
-            resultsPane_->setAiSummary(QString(
-                "<b>No semantic match above the %1% similarity bar.</b> "
-                "Closest of %2 embedded documents scored %3%. Lower "
-                "the AI threshold in Settings → Search to admit "
-                "weaker semantic matches.")
-                .arg(thrPct)
-                .arg(stats.total)
-                .arg(qRound(bestSim * 100)));
+            resultsPane_->setAiSummary(QString::fromStdString(
+                describeNoNewAiResults(bestSim, similarityThreshold, lexicalRejected)));
         }
     } else {
         resultsPane_->setAiSummary(QString(

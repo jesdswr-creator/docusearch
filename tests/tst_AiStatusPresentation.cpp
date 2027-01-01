@@ -1,4 +1,5 @@
 #include "../src/ui/AiStatusPresentation.h"
+#include "../src/ui/AiSearchSummary.h"
 #include <cstring>
 #include <iostream>
 
@@ -38,6 +39,31 @@ int main() {
                               "throttle must explain background work, not disable search");
         }
     }
+    const auto lexical = describeNoNewAiResults(0.70f, 0.45f, 1);
+    ok &= require(lexical.find("70%") != std::string::npos &&
+                  lexical.find("45%") != std::string::npos &&
+                  lexical.find("too few") != std::string::npos &&
+                  lexical.find("Settings") == std::string::npos &&
+                  lexical.find("below") == std::string::npos,
+                  "70% at 45% with lexical rejection must not suggest lowering threshold");
+    const auto low = describeNoNewAiResults(0.32f, 0.45f, 0);
+    ok &= require(low.find("32%") != std::string::npos &&
+                  low.find("below the 45%") != std::string::npos &&
+                  low.find("AI Search") != std::string::npos &&
+                  low.find("safeguards") != std::string::npos,
+                  "below-threshold score accurately identifies AI Search tab and safeguards");
+    const auto guarded = describeNoNewAiResults(0.70f, 0.45f, 0);
+    ok &= require(guarded.find("70%") != std::string::npos &&
+                  guarded.find("other relevance") != std::string::npos &&
+                  guarded.find("Settings") == std::string::npos,
+                  "above threshold without known rejection explains eligibility, not speculation");
+    const auto unknown = describeNoNewAiResults(-1.0f, 0.45f, 0);
+    ok &= require(unknown.find("No comparable") != std::string::npos &&
+                  unknown.find("Settings") == std::string::npos,
+                  "missing score has no threshold recommendation");
+    const auto equal = describeNoNewAiResults(0.45f, 0.45f, 0);
+    ok &= require(equal.find("below") == std::string::npos,
+                  "equal score does not claim below-threshold");
     if (!ok) return 1;
     std::cout << checks << " AI status assertions passed\n";
     return 0;

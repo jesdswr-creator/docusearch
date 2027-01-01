@@ -141,6 +141,8 @@ std::vector<SemanticHit> BgeService::searchChunksAll(
     const std::atomic<bool>* cancel) {
     if (!m_initialized) return {};
     try {
+        // Never show a stale score when query embedding fails.
+        m_database->setLastBestSimilarity(-1.0f);
         std::vector<float> queryEmbed;
         const QString prefixedQuery = BgeEmbeddingEngine::queryPrefix() + query;
         bool cacheHit = false;
@@ -170,6 +172,9 @@ std::vector<SemanticHit> BgeService::searchChunksAll(
             static_cast<int>(chunkHits.size()) >= topK);
         if (cancel && cancel->load()) return {};
         const float bestDoc = m_database->lastBestSimilarity();
+
+        // Capture the observed maximum even when either result set is empty.
+        m_database->setLastBestSimilarity(std::max(bestChunk, bestDoc));
 
         if (chunkHits.empty()) return docHits;    // document-level only
         if (docHits.empty())   return chunkHits;  // chunks only
@@ -202,8 +207,6 @@ std::vector<SemanticHit> BgeService::searchChunksAll(
             });
         if (static_cast<int>(out.size()) > topK) out.resize(topK);
 
-        // The two scans each overwrote the diagnostic; report the true best.
-        m_database->setLastBestSimilarity(std::max(bestChunk, bestDoc));
         return out;
     } catch (const std::exception& e) {
         DS_WARN("BGE", QString("Exception during chunk search all: %1").arg(e.what()));
