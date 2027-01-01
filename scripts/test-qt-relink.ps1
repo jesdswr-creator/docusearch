@@ -16,10 +16,28 @@ $oldProfile = $env:DOCUSEARCH_TEST_PROFILE
 $oldMarker = $env:DOCUSEARCH_QT_RELINK_MARKER
 try {
     $archive = Join-Path $work "qtsvg.tar.xz"
-    Invoke-WebRequest -Uri 'https://download.qt.io/archive/qt/6.10/6.10.3/submodules/qtsvg-everywhere-src-6.10.3.tar.xz' -OutFile $archive
-    if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'B3223FE005F6A4C7F21F34E4EE6CE0094737CFF9503BA15BBB171AC18794F76D') {
-        throw 'Unexpected Qt source archive hash'
+    # Use a Qt-listed mirror first; retry from the vendor's primary archive.
+    # Both endpoints must produce the identical official source digest.
+    $expected = 'B3223FE005F6A4C7F21F34E4EE6CE0094737CFF9503BA15BBB171AC18794F76D'
+    $urls = @(
+        'https://ftp.fau.de/qtproject/archive/qt/6.10/6.10.3/submodules/qtsvg-everywhere-src-6.10.3.tar.xz',
+        'https://download.qt.io/archive/qt/6.10/6.10.3/submodules/qtsvg-everywhere-src-6.10.3.tar.xz'
+    )
+    $verified = $false
+    foreach ($url in $urls) {
+        Write-Host "Downloading pinned Qt SVG source from $url (90-second limit)"
+        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+        & curl.exe --fail --location --connect-timeout 15 --max-time 90 --silent --show-error --output $archive $url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $archive)) {
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -eq $expected) {
+                $verified = $true
+                break
+            }
+            Write-Warning 'Qt SVG source archive hash mismatch; trying next official endpoint.'
+        }
     }
+    if (!$verified) { throw 'Could not retrieve hash-verified Qt SVG source within bounded download time' }
+    Write-Host 'Qt SVG source hash verified; extracting source.'
     & tar.exe -xf $archive -C $work
     if ($LASTEXITCODE) { throw 'Qt source extraction failed' }
     $source = Join-Path $work 'qtsvg-everywhere-src-6.10.3'
@@ -46,6 +64,7 @@ bool QSvgRenderer::load(const QByteArray &contents)
     [IO.File]::WriteAllText($renderer,$normalized,[Text.UTF8Encoding]::new($false))
     $build = Join-Path $work 'build'
     $null = New-Item -ItemType Directory $build
+    Write-Host 'Configuring modified Qt SVG module against matching Qt 6.10.3 SDK.'
     $configure = Join-Path $QtRoot 'bin/qt-configure-module.bat'
     if (Test-Path $configure) {
         Push-Location $build
@@ -57,6 +76,7 @@ bool QSvgRenderer::load(const QByteArray &contents)
         & cmake -S $source -B $build -G Ninja "-DCMAKE_PREFIX_PATH=$QtRoot" -DCMAKE_BUILD_TYPE=Release -DQT_BUILD_TESTS=OFF -DQT_BUILD_EXAMPLES=OFF
         if ($LASTEXITCODE) { throw 'Qt SVG CMake configure failed' }
     }
+    Write-Host 'Compiling modified Qt SVG module.'
     & cmake --build $build --config Release --parallel 2
     if ($LASTEXITCODE) { throw 'Modified Qt SVG compilation failed' }
     $built = @(Get-ChildItem -LiteralPath $build -Recurse -File -Filter 'Qt6Svg.dll')
@@ -65,6 +85,7 @@ bool QSvgRenderer::load(const QByteArray &contents)
     $oldHash = (Get-FileHash (Join-Path $AppBin 'Qt6Svg.dll')).Hash
     $newHash = (Get-FileHash $new.FullName).Hash
     if ($oldHash -eq $newHash) { throw 'Qt library did not change' }
+    Write-Host 'Preparing disposable copy to test replacement Qt SVG library.'
     $copy = Join-Path $work 'runnable'
     $null = New-Item -ItemType Directory $copy
     Get-ChildItem -LiteralPath $AppBin | Where-Object { $_.Name -notlike 'tst_*' } | Copy-Item -Recurse -Force -Destination $copy
@@ -79,6 +100,7 @@ bool QSvgRenderer::load(const QByteArray &contents)
     [IO.File]::WriteAllText((Join-Path $settings 'DocuSearch.ini'),("[General]"+$nl+"welcomeDone=true"+$nl+"monitorFileChanges=false"+$nl+"closeConfirmAsk=false"+$nl),[Text.UTF8Encoding]::new($false))
     $env:DOCUSEARCH_TEST_PROFILE = $profile
     $env:DOCUSEARCH_QT_RELINK_MARKER = Join-Path $work 'modified-qt-marker.txt'
+    Write-Host 'Starting unchanged application executable with rebuilt shared Qt SVG library.'
     $p = Start-Process -FilePath $exe -WorkingDirectory $copy -PassThru
     $ready=$false
     for($i=0;$i -lt 90;$i++) {

@@ -688,6 +688,7 @@ jobs:
           }
 
       - name: Verify user-modified compatible Qt SVG library in disposable copy
+        timeout-minutes: 14
         shell: pwsh
         run: |
           & scripts/test-qt-relink.ps1 -QtRoot $env:QtInstallDir -AppBin (Resolve-Path 'build/bin/Release').Path
