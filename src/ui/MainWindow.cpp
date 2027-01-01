@@ -3737,7 +3737,7 @@ void MainWindow::queueWatcherRefresh() {
     // background metadata scan, at most once every 30 seconds. Never
     // synchronously decode changed files on the GUI thread.
     const qint64 elapsed=QDateTime::currentMSecsSinceEpoch()-lastWatcherRescanMs_;
-    const int delay=int(qBound<qint64>(500,30000-elapsed,30000));
+    const int delay=int(std::clamp<qint64>(qint64(30000)-elapsed,qint64(500),qint64(30000)));
     watcherRefreshTimer_->start(delay);
 }
 
